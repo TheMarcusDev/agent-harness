@@ -40,9 +40,15 @@ GB = 1024 ** 3
 
 SEED_REGISTRY = {
     "TAAExpert": ["D:/PXLForge_Art/_tmp/taa_review"],
-    "RenderPipeline": ["D:/PXLForge_Art/_tmp/g1", "D:/PXLForge_Art/Handoff"],
+    "RenderPipeline": ["D:/PXLForge_Art/_tmp/g1", "D:/PXLForge_Art/Handoff", "D:/PXLForge_Art/_tmp/gibis"],
     "GameplayBuilder": ["D:/PXLForge_Art/_tmp/bsB"],
     "TechArtist": ["D:/PXLForge_Art/_tmp/aoab"],
+    # 12-03 Reviewer: owners of the big folders the first real scan found unowned.
+    "EnvironmentArtist": ["D:/PXLForge_Art/_tmp/ea_copy", "D:/PXLForge_Art/_tmp/ea_outdoor", "D:/PXLForge_Art/_tmp/ea_shadow"],
+    "LevelDesigner": ["D:/PXLForge_Art/_tmp/ld_s486"],
+    "NetCoder": ["D:/PXLForge_Art/_tmp/nc_pacing"],
+    "3DArtist": ["D:/PXLForge_Art/_tmp/piano_cap"],
+    "EditorFeatures": ["D:/PXLForge_Art/_tmp/noue", "D:/PXLForge_Art/_tmp/sweep"],
 }
 
 # Merged into builds.DEFAULTS: a missing harness.json key means these.
