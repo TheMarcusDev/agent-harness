@@ -44,6 +44,15 @@
   .perm button { flex: 1 1 120px; min-height: 40px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel2); color: var(--text); font: 600 13px system-ui; cursor: pointer; }
   .perm .yes { background: #12291e; border-color: #1f5a3c; } .perm .no { background: #2c1514; border-color: #6a2a27; }
   .perm.done { border-color: var(--line); opacity: .6; }
+  .ask { border: 1px solid var(--c); background: #14161c; border-radius: 8px; padding: 10px 12px; }
+  .ask .q { margin: 0 0 12px; } .ask .chip { display: inline-block; font: 10px var(--mono); letter-spacing: 1px; text-transform: uppercase; color: #111; background: var(--c); border-radius: 4px; padding: 1px 6px; margin-bottom: 4px; }
+  .ask .qt { font-weight: 600; margin-bottom: 6px; }
+  .ask label.o { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; margin-bottom: 6px; min-height: 40px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel2); cursor: pointer; }
+  .ask label.o:has(input:checked) { border-color: var(--c); background: #1f1a16; }
+  .ask label.o .d { display: block; font-size: 12px; color: var(--dim); } .ask label.o input { margin-top: 3px; }
+  .ask input[type=text] { width: 100%; box-sizing: border-box; min-height: 38px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font: inherit; }
+  .ask button.go { min-height: 40px; padding: 0 18px; border-radius: 6px; border: 1px solid var(--c); background: var(--c); color: #111; font: 700 13px system-ui; cursor: pointer; }
+  .ask.done { border-color: var(--line); opacity: .7; } .ask .ans { font: 12px var(--mono); color: var(--dim); white-space: pre-wrap; }
   .hist { opacity: .78; }
   footer { border-top: 1px solid var(--line); padding: 10px 14px; background: #0f0f12; }
   footer .row { max-width: 860px; margin: 0 auto; display: flex; gap: 8px; align-items: flex-end; }
@@ -61,13 +70,14 @@
   footer button.clip { background: transparent; color: var(--dim, #9aa0ad); border-color: #2a2d38; padding: 0 12px; font-size: 16px; }
   .user .b img { max-width: 100%; max-height: 360px; border-radius: 6px; display: block; margin-top: 6px; cursor: zoom-in; }
   body.drag footer { outline: 2px dashed var(--c); outline-offset: -4px; }
+  header select { background: transparent; color: var(--dim, #9aa0ad); border: 1px solid #2a2d38; border-radius: 6px; font: 12px var(--mono, monospace); padding: 2px 4px; margin-right: 6px; }
   .ro { text-align: center; color: var(--warn); font: 12px var(--mono); padding: 8px; }
 </style>
 </head>
 <body>
 <header>
   <span class="dot"></span><span class="name" id="name">agent</span><span class="state" id="state">…</span>
-  <span class="sp"><button id="bStop" title="Interrupt the current turn (Esc)">■ stop</button><button id="bChrome" title="Claude in Chrome for this agent (restarts its session)">◎ chrome</button><button id="bRestart" title="Restart the session (history kept)">↻ restart</button></span>
+  <span class="sp"><button id="bStop" title="Interrupt the current turn (Esc)">■ stop</button><button id="bChrome" title="Claude in Chrome for this agent (restarts its session)">◎ chrome</button><select id="sModel" title="Model for this agent (restarts its session, history kept)"><option value="">model: default</option><option value="opus">opus</option><option value="sonnet">sonnet</option><option value="haiku">haiku</option><option value="fable">fable</option><option value="__custom">custom id…</option></select><select id="sEffort" title="Reasoning effort (restarts its session, history kept)"><option value="">effort: default</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh">xhigh</option><option value="max">max</option></select><button id="bRestart" title="Restart the session (history kept)">↻ restart</button></span>
 </header>
 <div id="log"></div>
 <footer>
@@ -133,6 +143,33 @@ function render(e) {
       el.querySelectorAll("button").forEach(b => b.onclick = () => decide(e.id, b.dataset.a));
       break;
     }
+    case "question": {
+      el.className = "msg ask"; el.id = "ask-" + e.id;
+      const qs = e.questions || [];
+      el.innerHTML = qs.map((q, i) => `<div class="q" data-i="${i}">${q.header ? `<span class="chip">${esc(q.header)}</span>` : ""}<div class="qt">${esc(q.question)}</div>` +
+        (q.options || []).map((o, j) => `<label class="o"><input type="${q.multiSelect ? "checkbox" : "radio"}" name="q${i}" data-l="${esc(o.label)}"><span>${esc(o.label)}${o.description ? `<span class="d">${esc(o.description)}</span>` : ""}</span></label>`).join("") +
+        `<input type="text" class="other" placeholder="Other (type your own answer)"></div>`).join("") + `<button class="go">Send answer</button>`;
+      // Typing in "Other" clears the single-select choice; picking one clears the text.
+      el.querySelectorAll(".q").forEach(qe => {
+        const txt = qe.querySelector(".other");
+        txt.oninput = () => { if (txt.value) qe.querySelectorAll("input[type=radio]").forEach(r => r.checked = false); };
+        qe.querySelectorAll("input[type=radio]").forEach(r => r.onchange = () => { txt.value = ""; });
+      });
+      el.querySelector(".go").onclick = async () => {
+        const answers = {};
+        for (const qe of el.querySelectorAll(".q")) {
+          const q = qs[+qe.dataset.i], picked = [...qe.querySelectorAll("input:checked")].map(x => x.dataset.l), other = qe.querySelector(".other").value.trim();
+          if (other) picked.push(other);
+          if (!picked.length) { qe.scrollIntoView({ block: "center" }); qe.style.outline = "1px solid var(--bad)"; return; }
+          answers[q.question] = picked.join(", ");
+        }
+        el.querySelector(".go").disabled = true;
+        if (!await post("answer", { id: e.id, answers })) el.querySelector(".go").disabled = false;
+      };
+      break;
+    }
+    case "question_decided": { const p = document.getElementById("ask-" + e.id); if (p) { p.classList.add("done"); p.innerHTML = Object.entries(e.answers || {}).map(([q, a]) => `<div class="ans">${esc(q)}
+  → ${esc(a)}</div>`).join(""); } return; }
     case "permission_decided": { const p = document.getElementById("perm-" + e.id); if (p) { p.classList.add("done"); p.querySelector(".opts").innerHTML = `<span class="system">${e.allow ? "allowed" : "denied"}${e.always ? " (always)" : ""}</span>`; } return; }
     case "result": el.className = "msg result"; el.textContent = e.error ? "turn ended with an error " + (e.text || "") : (e.cost != null ? `$${e.cost.toFixed(3)} · ${e.turns} steps` : ""); break;
     case "error": el.className = "msg error"; el.textContent = e.text; break;
@@ -155,6 +192,11 @@ function setInfo(i) {
   const bc = $("#bChrome"); bc.textContent = i.chrome ? "◉ chrome on" : "◎ chrome off";
   bc.style.color = i.chrome ? "var(--c)" : ""; bc.style.display = i.terminal ? "none" : "";
   document.body.classList.toggle("busy", ["busy", "permission"].includes(i.state));
+  for (const [id, v] of [["#sModel", i.model || ""], ["#sEffort", i.effort || ""]]) {
+    const s = $(id); if (document.activeElement === s) continue;
+    if (![...s.options].some(o => o.value === v)) s.add(new Option(v, v), s.options.length - 1);
+    s.value = v; s.dataset.cur = v; s.style.display = i.terminal ? "none" : "";
+  }
   $("#in").disabled = $("#send").disabled = !!i.terminal || !i.enabled;
   $("#hint").textContent = i.terminal ? "This agent still runs in its terminal; it moves here when migrated." : (i.enabled ? (i.cwd || "") + (i.sessionId ? " · session " + i.sessionId.slice(0, 8) : "") : "agent disabled");
 }
@@ -232,6 +274,14 @@ $("#bChrome").onclick = () => {
   const on = !(info && info.chrome);
   if (confirm((on ? "Enable" : "Disable") + " Claude in Chrome for " + NAME + "? Its session restarts (history kept).")) post("chrome", { on });
 };
+async function setModel(sel, key) {
+  let v = sel.value;
+  if (v === "__custom") { v = (prompt("Model id for " + NAME + " (e.g. claude-fable-5-1):", "") || "").trim(); if (!v) { sel.value = sel.dataset.cur || ""; return; } }
+  if (!confirm("Set " + key + " of " + NAME + " to " + (v || "default") + "? Its session restarts (history kept); a running turn is interrupted.")) { sel.value = sel.dataset.cur || ""; return; }
+  const body = {}; body[key] = v; await post("model", body);
+}
+$("#sModel").onchange = e => setModel(e.target, "model");
+$("#sEffort").onchange = e => setModel(e.target, "effort");
 $("#bRestart").onclick = () => { if (confirm("Restart " + NAME + "? Its history is kept.")) post("restart"); };
 document.addEventListener("keydown", e => { if (e.key === "Escape") post("interrupt"); });
 poll();

@@ -220,6 +220,10 @@ function renderLeft() {
       const u = Math.round((w.utilization || 0) * 100), cls = u >= 90 ? "bad" : u >= 70 ? "warn" : "ok";
       return `<div class="meter"><div class="lbl">${names[k] || k} <b>${u}%</b> used · ${resets(w.resetsAt)}</div><div class="bar"><i class="${cls}" style="width:${u}%"></i></div></div>`;
     }).join("") : `<div class="lbl">${q.error ? "quota probe failed: " + esc(q.error) : "waiting for the first reading"}</div>`;
+  if (window.FQ && FQ.utilization != null) {
+    const u = Math.round(FQ.utilization * 100), cls = u >= 90 ? "bad" : u >= 70 ? "warn" : "ok";
+    $("#quota").insertAdjacentHTML("beforeend", `<div class="meter"><div class="lbl">Weekly Fable <b>${u}%</b> used · ${resets(FQ.resetsAt)}</div><div class="bar"><i class="${cls}" style="width:${u}%"></i></div></div>`);
+  }
   $("#tQuota").textContent = q.updated ? "read " + ago(q.updated) + " ago" : "";
   const locks = S.locks || [];
   $("#locks").innerHTML = ["gpu", "build.1", "build.2"].map(n => {
@@ -538,6 +542,10 @@ async function load(force) {
 setInterval(() => { $("#tSync").textContent = lastSync ? "sync · " + Math.round((Date.now() - lastSync) / 1000) + "s" : "sync —"; }, 1000);
 load(); setInterval(load, 5000);
 let rz = 0; window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (view === "orbit") renderCentre(); }, 150); });
+</script>
+<script>
+async function pollFable() { try { const r = await fetch("/static/quota-fable.json?" + Date.now()); if (r.ok) window.FQ = await r.json(); } catch (e) {} }
+pollFable(); setInterval(pollFable, 60000);
 </script>
 </body>
 </html>

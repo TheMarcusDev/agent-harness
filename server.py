@@ -259,7 +259,7 @@ def state():
                        "ORDER BY answered DESC LIMIT 30"),
         "agents": rows("SELECT * FROM agents ORDER BY name"),
         "events": rows("SELECT * FROM events ORDER BY t DESC LIMIT 60"),
-        "builds": builds.listing(15),
+        "builds": builds.listing(30),
         "quota": quota.snapshot(),
         "agentCards": agents_view.agents(),
         "buildSettings": builds.settings(),
