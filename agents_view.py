@@ -1,6 +1,6 @@
 """Agent list and read-only views for the web server.
 
-Hosted agents (agenthost.py, :8767) are proxied. Agents still running in a terminal are listed from
+Hosted agents (agenthost.py, config agentHostPort, default :8767) are proxied. Agents still running in a terminal are listed from
 `claude agents --json`, with their last activity taken from their transcript's modification time,
 and their history shown read-only from that transcript until they migrate.
 """
@@ -12,7 +12,9 @@ import time
 import urllib.error
 import urllib.request
 
-AGENTHOST = "http://127.0.0.1:8767"
+import config
+
+AGENTHOST = f"http://127.0.0.1:{config.CFG['agentHostPort']}"
 PROJECTS = os.path.join(os.path.expanduser("~"), ".claude", "projects")
 _cache = {}
 
@@ -56,8 +58,9 @@ def _terminal_sessions():
     return [a for a in json.loads(out or "[]") if a.get("kind") == "interactive"]
 
 
-def agents():
-    """Hosted + terminal agents, newest interaction first."""
+def agents(project=None):
+    """Hosted + terminal agents, newest interaction first; `project` keeps that project's only
+    (terminal agents predate projects and belong to the default one)."""
     code, hosted = host("/agents", timeout=5)
     hosted = hosted if code == 200 and isinstance(hosted, list) else []
     names = {a["name"] for a in hosted}
@@ -74,8 +77,10 @@ def agents():
             last = 0
         result.append({"name": name, "terminal": True, "state": "terminal", "enabled": True,
                        "sessionId": t.get("sessionId", ""), "cwd": t.get("cwd", ""), "pid": t.get("pid"),
-                       "lastActivity": last, "color": ""})
+                       "lastActivity": last, "color": "", "project": config.DEFAULT_PROJECT})
         names.add(name)
+    if project:
+        result = [a for a in result if (a.get("project") or config.DEFAULT_PROJECT) == project]
     return sorted(result, key=lambda a: -(a.get("lastActivity") or 0))
 
 

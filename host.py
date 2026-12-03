@@ -24,9 +24,10 @@ import quota   # noqa: E402
 DB_PATH = os.path.join(HERE, "harness.db")
 
 
-def log_event(agent, kind, text, status=""):
+def log_event(agent, kind, text, status="", project=None):
     with sqlite3.connect(DB_PATH, timeout=10) as c:
-        c.execute("INSERT INTO events(t,agent,kind,text,status) VALUES(?,?,?,?,?)", (time.time(), agent, kind, text, status))
+        c.execute("INSERT INTO events(t,agent,kind,text,status,project) VALUES(?,?,?,?,?,?)",
+                  (time.time(), agent, kind, text, status, project or builds.config.DEFAULT_PROJECT))
 
 
 def main():
@@ -37,7 +38,7 @@ def main():
         print("another harness host is already running")
         return
     guard.listen(1)
-    builds.start_host(log_event)
+    builds.start_host(log_event)   # migrates every table's project column first (builds.add_project_columns)
     quota.start()
     log_event(builds.COORDINATOR, "note", "harness host started", "ok")
     while True:

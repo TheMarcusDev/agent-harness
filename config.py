@@ -7,6 +7,8 @@ import json
 import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# Every row, job and agent without a project belongs to this one (the harness's original project).
+DEFAULT_PROJECT = "PXLForge"
 _LOCALAPPDATA = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
 
 DEFAULTS = {
@@ -16,7 +18,8 @@ DEFAULTS = {
     "coordinator": "Reviewer",               # the agent drawn at the centre of the orbit
     "defaultCwd": "",                        # working dir offered when adding an agent ("" = home)
     "repo": "",                              # git repo whose worktrees the dashboard lists ("" = none)
-    "port": 8765,                            # dashboard port (agent host 8767, job host 8766)
+    "port": 8765,                            # dashboard port (env HARNESS_PORT; job host 8766)
+    "agentHostPort": 8767,                   # agent host port (env HARNESS_AGENTHOST_PORT)
     "lockDir": os.path.join(_LOCALAPPDATA, "AgentHarness"),   # gpu.lock + build.N.lock files
     "gpuLockScript": os.path.join(HERE, "tools", "gpu-lock.ps1"),
     "bash": r"C:\Program Files\Git\bin\bash.exe",
@@ -36,6 +39,7 @@ def _load():
             cfg.update(json.load(f))
     cfg["defaultCwd"] = cfg["defaultCwd"] or os.path.expanduser("~")
     cfg["port"] = int(os.environ.get("HARNESS_PORT", cfg["port"]))
+    cfg["agentHostPort"] = int(os.environ.get("HARNESS_AGENTHOST_PORT", cfg["agentHostPort"]))
     return cfg
 
 

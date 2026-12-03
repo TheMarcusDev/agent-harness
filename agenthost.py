@@ -5,9 +5,12 @@ whole history, memory and CLAUDE.md come with it; a new agent starts a fresh ses
 prompts become Allow/Deny cards in the agent's chat window (and keep the agent waiting meanwhile).
 
 Separate, long-lived process: neither the web server nor the job host restarts it, so a dashboard
-update never interrupts an agent. It listens on 127.0.0.1:8767 only; server.py proxies to it.
+update never interrupts an agent. It listens on 127.0.0.1:8767 only (config agentHostPort / env
+HARNESS_AGENTHOST_PORT); server.py proxies to it.
 
-Registry: agents.json  {name: {sessionId, cwd, color, enabled, created}}
+Registry: agents.json  {name: {sessionId, cwd, color, enabled, created, project, queued}}
+  project  the harness project the agent belongs to (missing = config.DEFAULT_PROJECT)
+  queued   messages sent while the agent was DISABLED: kept here, delivered when its session next starts
 """
 
 import asyncio
@@ -22,6 +25,7 @@ from urllib.parse import parse_qs, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import config  # noqa: E402
 import quota  # noqa: E402
 
 from claude_agent_sdk import (  # noqa: E402
@@ -30,7 +34,7 @@ from claude_agent_sdk import (  # noqa: E402
     UserMessage, get_session_messages)
 
 REGISTRY = os.path.join(HERE, "agents.json")
-PORT = 8767
+PORT = config.CFG["agentHostPort"]
 MAX_EVENTS = 3000
 LOOP = asyncio.new_event_loop()
 _reg_lock = threading.Lock()
@@ -108,6 +112,10 @@ class Agent:
             self.cond.notify_all()
         return ev
 
+    @property
+    def project(self):
+        return self.cfg.get("project") or config.DEFAULT_PROJECT
+
     def touch(self):
         self.last_activity = time.time()
         reg = load_registry()
@@ -123,7 +131,8 @@ class Agent:
                 "cwd": self.cfg.get("cwd", ""), "lastActivity": self.last_activity, "error": self.error,
                 "pendingPermissions": len(self.pending), "seq": self.seq,
                 "chrome": bool(self.cfg.get("chrome")),
-                "model": self.cfg.get("model", ""), "effort": self.cfg.get("effort", "")}
+                "model": self.cfg.get("model", ""), "effort": self.cfg.get("effort", ""),
+                "project": self.project, "queued": len(self.cfg.get("queued") or [])}
 
     # ---- history from the session transcript
     def load_history(self, limit=400):
@@ -170,7 +179,10 @@ class Agent:
             # absent = the user settings' defaults.
             model=self.cfg.get("model") or None,
             effort=self.cfg.get("effort") or None,
-            env=self.cfg.get("env") or {},
+            # Every agent knows its harness identity: harness.py scopes its posts to HARNESS_PROJECT and
+            # talks to this harness's server (a dev copy on another port included).
+            env={**(self.cfg.get("env") or {}), "HARNESS_PROJECT": self.project, "HARNESS_AGENT": self.name,
+                 "HARNESS_PORT": str(config.CFG["port"])},
             setting_sources=["user", "project", "local"],
             can_use_tool=self._can_use_tool,
             # `--chrome` is how a terminal session got Claude in Chrome; per agent, from the registry.
@@ -185,6 +197,10 @@ class Agent:
             self.state = "idle"
             asyncio.ensure_future(self._receive())
             self.emit("system", text="agent online")
+            queued = self._take_queued()
+            if queued:
+                header = "[Messages that arrived while you were disabled]\n\n"
+                asyncio.ensure_future(self.send(header + "\n\n---\n\n".join(queued)))
         except Exception as e:
             self.client = None
             self.state, self.error = "error", str(e)[:300]
@@ -205,7 +221,27 @@ class Agent:
         self.state = "stopped"
         self.emit("system", text="agent stopped")
 
+    def _take_queued(self):
+        reg = load_registry()
+        queued = (reg.get(self.name) or {}).pop("queued", None) or self.cfg.get("queued") or []
+        self.cfg.pop("queued", None)
+        if queued and self.name in reg:
+            save_registry(reg)
+        return queued
+
+    def _queue(self, text):
+        """A message to a DISABLED agent (an owner inbox answer, a lead's note) never starts its session:
+        it waits in agents.json and is delivered when the agent is next started (enable)."""
+        reg = load_registry()
+        entry = reg.setdefault(self.name, self.cfg)
+        entry.setdefault("queued", []).append(text)
+        self.cfg["queued"] = list(entry["queued"])
+        save_registry(reg)
+        self.emit("system", text=f"agent disabled: message queued ({len(entry['queued'])} waiting), delivered on enable:\n{_short(text, 600)}")
+
     async def send(self, text):
+        if not self.client and not self.cfg.get("enabled", True):
+            return self._queue(text)
         if not self.client:
             await self.start()
         # A message sent while the session is still connecting was lost (the first nudge after a host
@@ -346,6 +382,14 @@ class Agent:
 AGENTS = {}
 
 
+async def set_enabled(a, on):
+    reg = load_registry()
+    reg.setdefault(a.name, a.cfg)["enabled"] = on
+    a.cfg["enabled"] = on
+    save_registry(reg)
+    await (a.start() if on else a.stop())
+
+
 def run(coro, timeout=60):
     return asyncio.run_coroutine_threadsafe(coro, LOOP).result(timeout)
 
@@ -378,7 +422,9 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(u.query)
         parts = [p for p in u.path.split("/") if p]
         if parts == ["agents"]:
-            return self._send(200, sorted((a.info() for a in AGENTS.values()), key=lambda i: -i["lastActivity"]))
+            proj = q.get("project", [""])[0]
+            return self._send(200, sorted((a.info() for a in AGENTS.values() if not proj or a.project == proj),
+                                          key=lambda i: -i["lastActivity"]))
         if len(parts) == 3 and parts[0] == "agent" and parts[2] == "events":
             a = AGENTS.get(parts[1])
             if not a:
@@ -407,13 +453,23 @@ class Handler(BaseHTTPRequestHandler):
                 reg = load_registry()
                 if name in reg:
                     return self._send(409, {"error": "exists"})
-                reg[name] = {"sessionId": b.get("sessionId", ""), "cwd": b.get("cwd") or __import__("config").CFG["defaultCwd"],
+                reg[name] = {"sessionId": b.get("sessionId", ""), "cwd": b.get("cwd") or config.CFG["defaultCwd"],
                              "color": b.get("color") or "#8a8a93", "enabled": True, "created": time.time(),
                              "lastActivity": time.time()}
+                if b.get("project") and b["project"] != config.DEFAULT_PROJECT:
+                    reg[name]["project"] = b["project"]
                 save_registry(reg)
                 AGENTS[name] = Agent(name, reg[name])
                 run(AGENTS[name].start())
                 return self._send(200, AGENTS[name].info())
+            if len(parts) == 3 and parts[0] == "project" and parts[2] in ("enable", "disable"):
+                # Bulk switch for every agent of one project; the others are untouched.
+                on, done = parts[2] == "enable", []
+                for a in list(AGENTS.values()):
+                    if a.project == parts[1] and bool(a.cfg.get("enabled", True)) != on:
+                        run(set_enabled(a, on), timeout=120)
+                        done.append(a.name)
+                return self._send(200, {"ok": True, "project": parts[1], parts[2] + "d": done})
             if len(parts) == 3 and parts[0] == "agent":
                 a = AGENTS.get(parts[1])
                 if not a:
@@ -423,8 +479,9 @@ class Handler(BaseHTTPRequestHandler):
                     text = (b.get("text") or "").strip()
                     if not text:
                         return self._send(400, {"error": "empty"})
+                    disabled = not a.client and not a.cfg.get("enabled", True)
                     asyncio.run_coroutine_threadsafe(a.send(text), LOOP)
-                    return self._send(200, {"ok": True})
+                    return self._send(200, {"ok": True, "queued": disabled})
                 if act == "interrupt":
                     run(a.interrupt())
                     return self._send(200, {"ok": True})
@@ -435,11 +492,7 @@ class Handler(BaseHTTPRequestHandler):
                     ok = a.answer(b.get("id"), b.get("answers"))
                     return self._send(200 if ok else 404, {"ok": ok})
                 if act in ("enable", "disable"):
-                    reg = load_registry()
-                    reg.setdefault(a.name, a.cfg)["enabled"] = act == "enable"
-                    a.cfg["enabled"] = act == "enable"
-                    save_registry(reg)
-                    run(a.start() if act == "enable" else a.stop())
+                    run(set_enabled(a, act == "enable"))
                     return self._send(200, a.info())
                 if act == "remove":
                     run(a.stop())

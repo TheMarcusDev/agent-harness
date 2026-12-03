@@ -104,6 +104,17 @@ def init_db(on_event=None):
                           ('cwd', "TEXT DEFAULT ''"), ('gpu', 'INTEGER DEFAULT 0')):
             if col not in cols:
                 c.execute(f'ALTER TABLE builds ADD COLUMN {col} {decl}')
+        add_project_columns(c)
+
+
+def add_project_columns(c):
+    """Idempotent: every table that holds per-project rows gets `project`; existing rows (and every writer
+    that does not name one) belong to the default project. The server and the job host both run this at
+    startup, so either may start first. The server creates events/items/agents; a missing one is skipped."""
+    for table in ("builds", "events", "items", "agents"):
+        cols = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+        if cols and "project" not in cols:
+            c.execute(f"ALTER TABLE {table} ADD COLUMN project TEXT DEFAULT '{config.DEFAULT_PROJECT}'")
 
 
 def start_host(on_event):
@@ -344,7 +355,16 @@ def find_build_dir(tree, explicit=""):
     return 'build'
 
 
-def submit(agent, tree, configs, target="", configure=False, note="", build_dir=""):
+def _check_project(project, what):
+    """Builds and GPU jobs take build-lock / gpu.lock, which belong to the default project's machine
+    discipline: any other project runs plain command jobs only."""
+    if (project or config.DEFAULT_PROJECT) != config.DEFAULT_PROJECT:
+        raise ValueError(f"project {project}: {what} are {config.DEFAULT_PROJECT}-only (they take its locks); "
+                         f"use a plain `run` job without --gpu")
+
+
+def submit(agent, tree, configs, target="", configure=False, note="", build_dir="", project=None):
+    _check_project(project, "cmake builds")
     tree = os.path.abspath(tree)
     if not os.path.isfile(os.path.join(tree, "CMakeLists.txt")):
         raise ValueError(f"{tree} has no CMakeLists.txt")
@@ -364,17 +384,20 @@ GPU_LOCK = config.CFG["gpuLockScript"]
 os.environ["HARNESS_LOCK_DIR"] = LOCK_DIR
 
 
-def submit_cmd(agent, cwd, cmd, gpu=False, note=""):
+def submit_cmd(agent, cwd, cmd, gpu=False, note="", project=None):
     """Runs a bash command as a harness child (reaper-proof). gpu=True waits its turn in the FIFO
     gpu.lock queue first, exactly like an agent's own acquire, and releases after."""
+    project = project or config.DEFAULT_PROJECT
+    if gpu:
+        _check_project(project, "GPU jobs")
     cwd = os.path.abspath(cwd)
     if not os.path.isdir(cwd):
         raise ValueError(f"{cwd} is not a directory")
     if not cmd.strip():
         raise ValueError("empty command")
-    jid = _exec("INSERT INTO builds(agent,tree,configs,kind,cmd,cwd,gpu,note,created) VALUES(?,?,?,?,?,?,?,?,?)",
-                (agent, cwd, "[]", "cmd", cmd, cwd, 1 if gpu else 0, note, time.time()))
-    _event(agent, f"queued job #{jid}{' (gpu)' if gpu else ''}: {note or cmd[:60]}", "")
+    jid = _exec("INSERT INTO builds(agent,tree,configs,kind,cmd,cwd,gpu,note,created,project) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (agent, cwd, "[]", "cmd", cmd, cwd, 1 if gpu else 0, note, time.time(), project))
+    _event(agent, f"queued job #{jid}{' (gpu)' if gpu else ''}: {note or cmd[:60]}", "", project)
     return jid
 
 
@@ -545,7 +568,7 @@ def _run_cmd(jid):
                     out.write(f"===== gpu.lock acquire FAILED (exit {arc}): job body NOT run\n")
                     out.flush()
                     _exec("UPDATE builds SET status='fail', exit_code=97, finished=? WHERE id=?", (time.time(), jid))
-                    _event(job["agent"], f"job #{jid} fail (exit 97): gpu.lock acquire failed, body not run", "fail")
+                    _event(job["agent"], f"job #{jid} fail (exit 97): gpu.lock acquire failed, body not run", "fail", job["project"])
                     return
                 acquired = True
                 # (11-25) A CPU-heavy job may have started while this one waited for the lock: never overlap.
@@ -565,7 +588,7 @@ def _run_cmd(jid):
             if _status(jid) == "cancelled":
                 return
             _exec("UPDATE builds SET status='running', started=?, step='run' WHERE id=?", (time.time(), jid))
-            _event(job["agent"], f"started job #{jid}: {job['note'] or job['cmd'][:60]}", "run")
+            _event(job["agent"], f"started job #{jid}: {job['note'] or job['cmd'][:60]}", "run", job["project"])
             out.write(f"===== run in {job['cwd']}: {job['cmd']}\n")
             out.flush()
             rc = _popen(jid, [BASH, "-lc", job["cmd"]], cwd=job["cwd"], stdout=out, stderr=subprocess.STDOUT,
@@ -576,11 +599,11 @@ def _run_cmd(jid):
                 subprocess.run(["powershell", "-ExecutionPolicy", "Bypass", "-File", GPU_LOCK, "release", holder],
                                capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if _status(jid) == "cancelled":
-        _event(job["agent"], f"job #{jid} cancelled", "fail")
+        _event(job["agent"], f"job #{jid} cancelled", "fail", job["project"])
         return
     final = "ok" if rc == 0 else "fail"
     _exec("UPDATE builds SET status=?, exit_code=?, finished=? WHERE id=?", (final, rc, time.time(), jid))
-    _event(job["agent"], f"job #{jid} {final} (exit {rc}): {job['note'] or job['cmd'][:60]}", final)
+    _event(job["agent"], f"job #{jid} {final} (exit {rc}): {job['note'] or job['cmd'][:60]}", final, job["project"])
 
 
 def get(jid):
@@ -593,8 +616,11 @@ def get(jid):
     return job
 
 
-def listing(limit=40):
-    jobs = _rows("SELECT * FROM builds ORDER BY id DESC LIMIT ?", (limit,))
+def listing(limit=40, project=None):
+    if project:
+        jobs = _rows("SELECT * FROM builds WHERE project=? ORDER BY id DESC LIMIT ?", (project, limit))
+    else:
+        jobs = _rows("SELECT * FROM builds ORDER BY id DESC LIMIT ?", (limit,))
     for j in jobs:
         j["position"] = _position(j)
     return jobs
@@ -620,10 +646,10 @@ def _tail(path, n=40):
         return ""
 
 
-def _event(agent, text, status):
+def _event(agent, text, status, project=None):
     if _on_event:
         try:
-            _on_event(agent, "build", text, status)
+            _on_event(agent, "build", text, status, project or config.DEFAULT_PROJECT)
         except Exception:
             pass
 
@@ -671,7 +697,7 @@ def _run(job, slot):
     log = os.path.join(LOG_DIR, f"build-{jid}.log")
     _exec("UPDATE builds SET status='running', started=?, slot=?, log=? WHERE id=?",
           (time.time(), os.path.basename(slot), log, jid))
-    _event(job["agent"], f"started build #{jid}: {os.path.basename(job['tree'])}", "run")
+    _event(job["agent"], f"started build #{jid}: {os.path.basename(job['tree'])}", "run", job["project"])
     env = dict(os.environ, MSBUILDDISABLENODEREUSE="1")
     par = str(settings()["buildParallel"])
     steps = []
@@ -697,12 +723,12 @@ def _run(job, slot):
     _release_slot(slot)
     status = _rows("SELECT status FROM builds WHERE id=?", (jid,))[0]["status"]
     if status == "cancelled":
-        _event(job["agent"], f"build #{jid} cancelled", "fail")
+        _event(job["agent"], f"build #{jid} cancelled", "fail", job["project"])
         return
     final = "ok" if rc == 0 else "fail"
     _exec("UPDATE builds SET status=?, exit_code=?, finished=? WHERE id=?", (final, rc, time.time(), jid))
     dur = time.time() - _rows("SELECT started FROM builds WHERE id=?", (jid,))[0]["started"]
-    _event(job["agent"], f"build #{jid} {final} (exit {rc}, {dur / 60:.1f} min): {os.path.basename(job['tree'])}", final)
+    _event(job["agent"], f"build #{jid} {final} (exit {rc}, {dur / 60:.1f} min): {os.path.basename(job['tree'])}", final, job["project"])
 
 
 def _worker():

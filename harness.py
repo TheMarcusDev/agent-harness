@@ -15,6 +15,16 @@
   python harness.py run --agent Renderer --cwd C:/src/myproject --gpu --note "capture" \
          --cmd "python tests/run_captures.py" --wait   # captures/exe runs, FIFO gpu.lock
 
+Projects: ask/status/event/build/run take --project (default: env HARNESS_PROJECT, which the agent host
+sets for every hosted agent, else PXLForge). `builds` lists every project's jobs (the one-heavy-job rules
+are machine-wide) unless --project is given. Builds and --gpu jobs are PXLForge-only.
+A project's agents manage their own team (refused for any other project's agents; the caller is
+--agent, default env HARNESS_AGENT):
+  python harness.py team                                     # this project's agents
+  python harness.py team-new --name Worker1 --prompt "first task" [--cwd <dir inside the project>]   (lead only)
+  python harness.py team-send --name Worker1 --text "..."
+  python harness.py team-enable --name Worker1 / team-disable --name Worker1                       (lead only)
+
 BUILDS RUN IN THE HARNESS, not in your shell: if your wait is killed, the build keeps going.
 Re-attach with build-status (or build ... --wait on a new submit only if it really failed).
 
@@ -24,16 +34,18 @@ Every command prints JSON. Exit code 1 if the server is not running.
 
 import argparse
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
 
-BASE = "http://127.0.0.1:" + __import__("os").environ.get("HARNESS_PORT", "8765")
+BASE = "http://127.0.0.1:" + os.environ.get("HARNESS_PORT", "8765")
+PROJECT = os.environ.get("HARNESS_PROJECT") or "PXLForge"
 
 
-def _current_row(agent):
+def _current_row(agent, project=PROJECT):
     try:
-        for a in call("/api/state").get("agents", []):
+        for a in call("/api/state?project=" + urllib.request.quote(project)).get("agents", []):
             if a.get("name") == agent:
                 return a
     except Exception:
@@ -74,7 +86,11 @@ def wait_build(jid):
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="action", required=True)
-    a = sub.add_parser("ask")
+    pp = argparse.ArgumentParser(add_help=False)
+    pp.add_argument("--project", default=PROJECT, help="default: env HARNESS_PROJECT, else PXLForge")
+    me = argparse.ArgumentParser(add_help=False)
+    me.add_argument("--agent", default=os.environ.get("HARNESS_AGENT", ""), help="you (default: env HARNESS_AGENT)")
+    a = sub.add_parser("ask", parents=[pp])
     a.add_argument("--agent", required=True)
     a.add_argument("--title", required=True)
     a.add_argument("--kind", default="yesno", choices=["yesno", "choice", "review", "info"])
@@ -86,17 +102,17 @@ def main():
     n = sub.add_parser("answers")
     n.add_argument("--agent", required=True)
     n.add_argument("--peek", action="store_true", help="don't mark as delivered")
-    s = sub.add_parser("status")
+    s = sub.add_parser("status", parents=[pp])
     s.add_argument("--agent", required=True)
     s.add_argument("--state", default="working", choices=["working", "blocked", "waiting", "idle"])
     s.add_argument("--task", default="")
     s.add_argument("--detail", default="")
-    e = sub.add_parser("event")
+    e = sub.add_parser("event", parents=[pp])
     e.add_argument("--agent", required=True)
     e.add_argument("--text", required=True)
     e.add_argument("--kind", default="note", choices=["gate", "done", "blocked", "lock", "build", "note", "loop", "answer"])
     e.add_argument("--status", default="", choices=["", "ok", "fail", "run", "wait"])
-    bd = sub.add_parser("build")
+    bd = sub.add_parser("build", parents=[pp])
     bd.add_argument("--agent", required=True)
     bd.add_argument("--tree", required=True, help="worktree root holding CMakeLists.txt and build/")
     bd.add_argument("--config", nargs="+", default=["Debug"], choices=["Debug", "Release"])
@@ -105,7 +121,7 @@ def main():
     bd.add_argument("--note", default="")
     bd.add_argument("--build-dir", default="", help="default: the dir holding CMakeCache.txt (build-<suffix> or build)")
     bd.add_argument("--wait", action="store_true", help="block until done; prints the log tail")
-    rn = sub.add_parser("run")
+    rn = sub.add_parser("run", parents=[pp])
     rn.add_argument("--agent", required=True)
     rn.add_argument("--cwd", required=True)
     rn.add_argument("--cmd", required=True, help="bash command line")
@@ -115,7 +131,18 @@ def main():
     bs = sub.add_parser("build-status")
     bs.add_argument("--id", type=int, required=True)
     bs.add_argument("--wait", action="store_true")
-    sub.add_parser("builds")
+    sub.add_parser("builds").add_argument("--project", default="", help="only this project's jobs")
+    sub.add_parser("team", parents=[me])
+    tn = sub.add_parser("team-new", parents=[me])
+    tn.add_argument("--name", required=True)
+    tn.add_argument("--prompt", default="", help="its first message")
+    tn.add_argument("--cwd", default="", help="a folder inside the project (default: the project root)")
+    tn.add_argument("--color", default="")
+    ts = sub.add_parser("team-send", parents=[me])
+    ts.add_argument("--name", required=True)
+    ts.add_argument("--text", required=True)
+    for act in ("team-enable", "team-disable"):
+        sub.add_parser(act, parents=[me]).add_argument("--name", required=True)
     bc = sub.add_parser("build-cancel")
     bc.add_argument("--id", type=int, required=True)
     w = sub.add_parser("withdraw")
@@ -127,48 +154,58 @@ def main():
     if args.action == "ask":
         out = call("/api/ask", {"agent": args.agent, "title": args.title, "kind": args.kind, "body": args.body,
                                 "options": args.options, "media": [m.replace("/", "\\") for m in args.media],
-                                "recommend": args.recommend, "priority": args.priority})
+                                "recommend": args.recommend, "priority": args.priority, "project": args.project})
     elif args.action == "answers":
         out = call(f"/api/answers?agent={urllib.request.quote(args.agent)}&mark={0 if args.peek else 1}")
         out = [{k: i[k] for k in ("id", "title", "answer", "note")} for i in out]
     elif args.action == "status":
-        cur = _current_row(args.agent)  # an omitted field keeps its value instead of being blanked
+        cur = _current_row(args.agent, args.project)  # an omitted field keeps its value instead of being blanked
         out = call("/api/status", {"agent": args.agent, "state": args.state or cur.get("state", ""),
                                    "task": args.task if args.task is not None else cur.get("task", ""),
-                                   "detail": args.detail if args.detail is not None else cur.get("detail", "")})
+                                   "detail": args.detail if args.detail is not None else cur.get("detail", ""),
+                                   "project": args.project})
     elif args.action == "event":
-        out = call("/api/event", {"agent": args.agent, "text": args.text, "kind": args.kind, "status": args.status})
+        out = call("/api/event", {"agent": args.agent, "text": args.text, "kind": args.kind, "status": args.status,
+                                  "project": args.project})
         # Keep the board row current: agents post events far more often than they post status (2026-10-04).
         try:
-            cur = _current_row(args.agent)
+            cur = _current_row(args.agent, args.project)
             state = {"blocked": "blocked", "done": "idle", "gate": "waiting"}.get(args.kind) or cur.get("state") or "working"
             call("/api/status", {"agent": args.agent, "state": state, "task": cur.get("task", ""),
-                                 "detail": f"{args.kind}: {args.text}"[:240]})
+                                 "detail": f"{args.kind}: {args.text}"[:240], "project": args.project})
         except Exception:
             pass
     elif args.action == "build":
         out = call("/api/build", {"agent": args.agent, "tree": args.tree, "configs": args.config,
                                   "target": args.target, "configure": args.configure, "note": args.note,
-                                  "buildDir": args.build_dir})
+                                  "buildDir": args.build_dir, "project": args.project})
         if args.wait:
             out = wait_build(out["id"])
     elif args.action == "run":
         out = call("/api/run", {"agent": args.agent, "cwd": args.cwd, "cmd": args.cmd,
-                                "gpu": args.gpu, "note": args.note})
+                                "gpu": args.gpu, "note": args.note, "project": args.project})
         if args.wait:
             out = wait_build(out["id"])
     elif args.action == "build-status":
         out = wait_build(args.id) if args.wait else call(f"/api/build?id={args.id}")
     elif args.action == "builds":
         # note/kind/gpu added 11-24: agents' TIMING / one-heavy-job guards read notes from here and were blind
-        out = [{k: j.get(k) for k in ("id", "agent", "status", "step", "position", "exit_code", "tree", "configs", "kind", "gpu", "note")}
-               for j in call("/api/builds")]
+        q = "?project=" + urllib.request.quote(args.project) if args.project else ""
+        out = [{k: j.get(k) for k in ("id", "agent", "status", "step", "position", "exit_code", "tree", "configs", "kind", "gpu", "note",
+                                      "project")}
+               for j in call("/api/builds" + q)]
+    elif args.action.startswith("team"):
+        act = {"team": "list", "team-new": "create", "team-send": "send"}.get(args.action) or args.action[5:]
+        body = {"action": act, "caller": args.agent}
+        for k in ("name", "text", "prompt", "cwd", "color"):
+            if getattr(args, k, None):
+                body[k] = getattr(args, k)
+        out = call("/api/team", body)
     elif args.action == "build-cancel":
         out = call("/api/build/cancel", {"id": args.id})
     elif args.action == "withdraw":
         # (11-26) agents used `withdraw` to cancel JOBS (3DA #13761, LD #13759): it only withdraws an inbox item,
         # returned ok and cancelled nothing. Refuse when the id is not an inbox item but is a job.
-        import os
         import sqlite3
         db = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "harness.db"), timeout=20)
         is_item = db.execute("SELECT 1 FROM items WHERE id=?", (args.id,)).fetchone()

@@ -111,6 +111,14 @@
   .acard .rt { margin-left: auto; text-align: right; }
   .acard.off { opacity: .45; }
   .acard .tgl { background: none; border: 1px solid var(--line2); color: var(--dim); border-radius: 5px; font: 10px var(--mono); padding: 2px 6px; cursor: pointer; margin-top: 3px; }
+  .ptabs { display: flex; align-items: center; gap: 6px; padding: 8px 18px; border-bottom: 1px solid var(--line); overflow-x: auto; white-space: nowrap; }
+  .ptabs button { background: var(--panel); border: 1px solid var(--line2); color: var(--dim); border-radius: 6px; padding: 5px 12px;
+                  font: 11px var(--mono); letter-spacing: 1.5px; text-transform: uppercase; cursor: pointer; }
+  .ptabs button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .ptabs button.add { border-style: dashed; }
+  .ptabs .sp { margin-left: auto; display: flex; gap: 6px; }
+  .ptabs .sp button { text-transform: none; letter-spacing: .5px; }
+  #newProject input { background: var(--bg); color: var(--text); border: 1px solid var(--line2); border-radius: 6px; padding: 8px; }
 </style>
 </head>
 <body>
@@ -120,6 +128,15 @@
   <span><i class="dot" id="dBuild"></i><span id="tBuild">build</span></span>
   <span><i class="dot" id="dGate"></i><span id="tGate">gate</span></span>
   <span class="sp" id="tSync">sync —</span>
+</div>
+<div class="ptabs" id="ptabs"></div>
+<div id="newProject" class="card" style="display:none;margin:10px 18px">
+  <div class="lbl">New project · its lead agent starts in the folder and coordinates its own agents</div>
+  <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+    <input id="npName" placeholder="Name (letters, digits, - _)" style="flex:1 1 160px">
+    <input id="npRoot" placeholder="Folder (must exist, e.g. D:/Projects/MyGame)" style="flex:3 1 320px;font:12px var(--mono)">
+  </div>
+  <div class="opts"><button class="yes" id="npCreate">Create project and start its lead</button><button id="npCancel">Cancel</button></div>
 </div>
 <div class="grid">
   <div class="col">
@@ -168,23 +185,40 @@
 let CFG = {}, COORD = "Reviewer", AGENTS = [], COLOR = {}, SHORT = {};
 const short = n => SHORT[n] || (String(n).match(/[A-Z0-9]/g) || [String(n)[0] || "?"]).join("").slice(0, 4).toUpperCase();
 function applyConfig() {
-  CFG = S.config || {}; COORD = CFG.coordinator || "Reviewer";
+  CFG = S.config || {}; const P = S.project || {};
+  COORD = P.lead || CFG.coordinator || "Reviewer";
   const cards = S.agentCards || [];
   AGENTS = [COORD, ...cards.map(a => a.name).filter(n => n !== COORD)];
   COLOR = Object.assign({ Owner: "#ffffff", NightMode: "#55555e" }, CFG.agentColors || {});
   for (const a of cards) if (a.color) COLOR[a.name] = a.color;
   if (!COLOR[COORD]) COLOR[COORD] = "#ff6826";
   SHORT = Object.assign({ Owner: "YOU" }, CFG.agentShort || {});
-  $("#cfgName").textContent = (CFG.projectName || "Agent Harness").toUpperCase();
-  $("#cfgSub").textContent = CFG.subtitle || "";
+  $("#cfgName").textContent = (P.default || !P.name ? CFG.projectName || "Agent Harness" : P.name).toUpperCase();
+  $("#cfgSub").textContent = P.default || !P.name ? CFG.subtitle || "" : "lead " + P.lead + " · " + P.root;
   $("#cfgOwner").textContent = CFG.ownerName || "you";
-  if (!$("#naCwd").value) $("#naCwd").value = CFG.defaultCwd || "";
+  if (!$("#naCwd").value || $("#naCwd").dataset.project !== P.name) { $("#naCwd").value = P.root || CFG.defaultCwd || ""; $("#naCwd").dataset.project = P.name; }
+  renderProjects();
 }
+function renderProjects() {
+  const P = S.project || {};
+  $("#ptabs").innerHTML = (S.projects || []).map(p => `<button data-p="${esc(p.name)}" class="${p.name === P.name ? "on" : ""}" title="${esc(p.root)}">${esc(p.name)}${(S.openByProject || {})[p.name] && p.name !== P.name ? ` (${S.openByProject[p.name]})` : ""}</button>`).join("")
+    + `<button class="add" id="npOpen">+ New project</button>`
+    + `<span class="sp"><button data-bulk="enable">enable all ${esc(P.name || "")} agents</button><button data-bulk="disable">disable all</button></span>`;
+}
+function selectProject(name) {
+  PROJECT = name; try { localStorage.setItem("harnessProject", name); } catch {}
+  seenInbox = null; lastIds = null; focusAgent = null; lastBuildSig = ""; S = null;
+  load(true);
+}
+
 const col = n => COLOR[n] || "#8a8a93";
 // The real owner behind a lock: harness jobs hold it as "H<job>-<Agent>", harness builds as "Harness:<Agent>".
 const owner = h => String(h || "").replace(/^H\d+-/, "").replace(/^Harness:/, "");
 const MONO = getComputedStyle(document.documentElement).getPropertyValue("--mono");
 let S = null, view = "orbit", busy = false, lastIds = null, focusAgent = null, anim = 0, nodes = [];
+// The project tab: everything below the tab bar (agents, board, inbox, jobs) is that project's.
+let PROJECT = new URLSearchParams(location.search).get("project")
+  || (() => { try { return localStorage.getItem("harnessProject") || ""; } catch { return ""; } })();
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const J = s => { try { return JSON.parse(s || "[]"); } catch { return []; } };
@@ -504,7 +538,7 @@ $("#naCancel").onclick = () => { $("#addAgent").style.display = "none"; };
 $("#naCreate").onclick = async () => {
   const name = $("#naName").value.trim(); if (!name) return;
   const r = await fetch("/api/agents", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, color: $("#naColor").value, cwd: $("#naCwd").value.trim() }) });
+    body: JSON.stringify({ name, color: $("#naColor").value, cwd: $("#naCwd").value.trim(), project: (S.project || {}).name }) });
   if (!r.ok) { alert("Not created: " + await r.text()); return; }
   $("#addAgent").style.display = "none"; $("#naName").value = ""; openAgent(name); load(true);
 };
@@ -528,9 +562,13 @@ $("#tabs").addEventListener("click", e => {
 let lastSync = 0, lastBuildSig = "";
 async function load(force) {
   try {
-    const r = await fetch("/api/state");
+    const want = PROJECT, r = await fetch("/api/state" + (PROJECT ? "?project=" + encodeURIComponent(PROJECT) : ""));
     if (r.status === 401) { $("#inbox").innerHTML = `<div class="empty">Not signed in on this device: open the link with ?t=&lt;token&gt; once.</div>`; return; }
-    const first = !S; S = await r.json(); lastSync = Date.now(); applyConfig();
+    const data = await r.json();
+    if (want !== PROJECT) return;   // the tab changed while this request was in flight
+    const first = !S; S = data; lastSync = Date.now();
+    if (PROJECT && S.project && S.project.name !== PROJECT) { PROJECT = S.project.name; try { localStorage.setItem("harnessProject", PROJECT); } catch {} }
+    applyConfig();
     $("#dHarness").className = "dot ok";
     renderLeft(); renderRight(force);
     if (view === "builds") {
@@ -540,6 +578,32 @@ async function load(force) {
   } catch { $("#dHarness").className = "dot bad"; }
 }
 setInterval(() => { $("#tSync").textContent = lastSync ? "sync · " + Math.round((Date.now() - lastSync) / 1000) + "s" : "sync —"; }, 1000);
+$("#ptabs").addEventListener("click", async e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.id === "npOpen") { const f = $("#newProject"); f.style.display = f.style.display === "none" ? "block" : "none"; $("#npName").focus(); return; }
+  if (b.dataset.bulk) {
+    const name = (S.project || {}).name;
+    if (!confirm(`${b.dataset.bulk === "enable" ? "Enable (start)" : "Disable (stop)"} every agent of ${name}?`)) return;
+    b.disabled = true;
+    const r = await fetch(`/api/project/${encodeURIComponent(name)}/${b.dataset.bulk}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    if (!r.ok) alert("Failed: " + await r.text());
+    return load(true);
+  }
+  if (b.dataset.p) selectProject(b.dataset.p);
+});
+$("#npCancel").onclick = () => { $("#newProject").style.display = "none"; };
+$("#npCreate").onclick = async () => {
+  const name = $("#npName").value.trim(), root = $("#npRoot").value.trim();
+  if (!name || !root) { alert("Name and folder are both needed."); return; }
+  $("#npCreate").disabled = true;
+  try {
+    const r = await fetch("/api/projects", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, root }) });
+    if (!r.ok) { alert("Not created: " + await r.text()); return; }
+    const p = await r.json();
+    $("#newProject").style.display = "none"; $("#npName").value = ""; $("#npRoot").value = "";
+    selectProject(p.name); openAgent(p.lead);
+  } finally { $("#npCreate").disabled = false; }
+};
 load(); setInterval(load, 5000);
 let rz = 0; window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (view === "orbit") renderCentre(); }, 150); });
 </script>

@@ -8,6 +8,11 @@ Stdlib only (no pip installs). Run:  python server.py   (binds 0.0.0.0:8765)
 Auth: a random token in harness.token; open http://<pc-ip>:8765/?t=<token> once per device and it
 is kept in a cookie. Requests from this machine (127.0.0.1) need no token, so harness.py works
 without one.
+
+Projects: every board event, inbox item, status row and job carries a `project` (default
+config.DEFAULT_PROJECT, which keeps the harness's original behaviour). Other projects live in the
+`projects` table, each with a LEAD agent the owner talks to; the lead manages its own team through
+/api/team, which refuses to touch another project's agents.
 """
 
 import ctypes
@@ -66,6 +71,8 @@ def db():
 
 def init_db():
     with db() as c:
+        c.execute("""CREATE TABLE IF NOT EXISTS projects(
+            name TEXT PRIMARY KEY, root TEXT NOT NULL, lead TEXT NOT NULL, created REAL)""")
         c.executescript("""
         CREATE TABLE IF NOT EXISTS items(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -95,6 +102,8 @@ def init_db():
             updated REAL
         );
         """)
+        builds.add_project_columns(c)
+        c.execute("CREATE INDEX IF NOT EXISTS events_project_t ON events(project, t)")
 
 
 def rows(sql, args=()):
@@ -108,9 +117,55 @@ def execute(sql, args=()):
         return cur.lastrowid
 
 
-def log_event(agent, kind, text, status=""):
-    execute("INSERT INTO events(t,agent,kind,text,status) VALUES(?,?,?,?,?)",
-            (time.time(), agent, kind, text, status))
+def log_event(agent, kind, text, status="", project=None):
+    execute("INSERT INTO events(t,agent,kind,text,status,project) VALUES(?,?,?,?,?,?)",
+            (time.time(), agent, kind, text, status, project or DEFAULT_PROJECT))
+
+
+# ---------------------------------------------------------------- projects
+
+DEFAULT_PROJECT = config.DEFAULT_PROJECT
+
+
+def projects():
+    """The default project (from harness.config.json, never stored) first, then the created ones."""
+    default = {"name": DEFAULT_PROJECT, "root": config.CFG["defaultCwd"], "lead": config.CFG["coordinator"],
+               "created": 0, "default": True}
+    return [default] + rows("SELECT * FROM projects ORDER BY created")
+
+
+def project(name):
+    return next((p for p in projects() if p["name"] == (name or DEFAULT_PROJECT)), None)
+
+
+def _valid_name(name):
+    return bool(name) and name.replace("-", "").replace("_", "").isalnum()
+
+
+def lead_prompt(p):
+    h = HERE.replace("\\", "/")
+    return f"""You are {p['lead']}, the LEAD agent of the harness project "{p['name']}". The project folder is {p['root']} \
+(your working directory). If it has a CLAUDE.md, read it first and follow it.
+
+Your role: the owner ({config.CFG['ownerName']}) talks to you in this chat. You plan the work, create and coordinate the \
+worker agents of this project, and report progress -- as the Reviewer coordinates PXLForge. You have no authority over any \
+other project's agents: the harness refuses cross-project actions.
+
+Harness CLI: python "{h}/harness.py" <command>. Your environment names your project and you (HARNESS_PROJECT={p['name']}, \
+HARNESS_AGENT={p['lead']}), so everything you post is scoped to {p['name']}.
+- Board: harness.py event --agent {p['lead']} --kind note|gate|done|blocked [--status ok|fail|run] --text "..."
+- Ask the owner (he answers in the harness inbox): harness.py ask --agent {p['lead']} --title "..." --kind yesno|choice [--options ...]
+- Your team (this project's agents only):
+    harness.py team                                            list them with their state
+    harness.py team-new --name <Name> --prompt "<first task>"  [--cwd <folder inside the project>] [--color #rrggbb]
+    harness.py team-send --name <Name> --text "..."
+    harness.py team-enable --name <Name> / harness.py team-disable --name <Name>   (a disabled agent's messages wait for enable)
+  Workers get the same environment; tell each one that you are its lead and that it reports to you with team-send.
+- Long commands that must survive your shell: harness.py run --agent {p['lead']} --cwd <dir> --cmd "..." [--wait]. Plain \
+command jobs only: cmake builds, --gpu jobs, gpu.lock and build-lock belong to PXLForge and are refused for this project.
+The machine is shared with other projects' agents: keep heavy jobs few and short.
+
+Reply in one line that you are online, then wait for the owner's first instructions."""
 
 
 def lock_watcher():
@@ -198,10 +253,11 @@ def probe_locks():
     return out
 
 
-def probe_worktrees():
-    if not REPO:
+def probe_worktrees(repo=None):
+    repo = repo or REPO
+    if not repo or not os.path.exists(os.path.join(repo, ".git")):
         return []
-    txt = _run(["git", "-C", REPO, "worktree", "list", "--porcelain"])
+    txt = _run(["git", "-C", repo, "worktree", "list", "--porcelain"])
     trees, cur = [], {}
     for line in txt.splitlines():
         if line.startswith("worktree "):
@@ -250,23 +306,107 @@ def probe_system():
             "procs": procs}
 
 
-def state():
+def state(proj=None):
+    """Everything the dashboard shows, scoped to one project (machine, quota and locks are machine-wide)."""
+    p = project(proj) or project(DEFAULT_PROJECT)
+    name = p["name"]
+    repo = REPO if p.get("default") else p["root"]
     return {
         "now": time.time(),
         "config": config.public(),
-        "inbox": rows("SELECT * FROM items WHERE status='open' ORDER BY priority DESC, created"),
-        "recent": rows("SELECT * FROM items WHERE status IN ('answered','delivered') "
-                       "ORDER BY answered DESC LIMIT 30"),
-        "agents": rows("SELECT * FROM agents ORDER BY name"),
-        "events": rows("SELECT * FROM events ORDER BY t DESC LIMIT 60"),
-        "builds": builds.listing(30),
+        "project": p,
+        "projects": projects(),
+        # the tab bar shows each OTHER project's open decisions, so nothing waits unseen behind a tab
+        "openByProject": {x["project"]: x["n"] for x in rows("SELECT project, COUNT(*) AS n FROM items WHERE status='open' GROUP BY project")},
+        "inbox": rows("SELECT * FROM items WHERE status='open' AND project=? ORDER BY priority DESC, created", (name,)),
+        "recent": rows("SELECT * FROM items WHERE status IN ('answered','delivered') AND project=? "
+                       "ORDER BY answered DESC LIMIT 30", (name,)),
+        "agents": rows("SELECT * FROM agents WHERE project=? ORDER BY name", (name,)),
+        "events": rows("SELECT * FROM events WHERE project=? ORDER BY t DESC LIMIT 60", (name,)),
+        "builds": builds.listing(30, name),
         "quota": quota.snapshot(),
-        "agentCards": agents_view.agents(),
+        "agentCards": agents_view.agents(name),
         "buildSettings": builds.settings(),
         "locks": cached("locks", 3, probe_locks),
-        "worktrees": cached("worktrees", 60, probe_worktrees),
+        "worktrees": cached("worktrees:" + (repo or ""), 60, lambda: probe_worktrees(repo)),
         "system": cached("system", 10, probe_system),
     }
+
+
+def create_project(b):
+    name, root = (b.get("name") or "").strip(), (b.get("root") or "").strip()
+    if not _valid_name(name):
+        return 400, {"error": "name: letters, digits, - and _ only"}
+    if any(p["name"].lower() == name.lower() for p in projects()):
+        return 409, {"error": f"project {name} exists"}
+    root = os.path.abspath(root) if root else ""
+    if not root or not os.path.isdir(root):
+        return 400, {"error": f"folder does not exist: {root or '(empty)'}"}
+    lead = (b.get("lead") or "").strip() or name + "Lead"
+    if not _valid_name(lead):
+        return 400, {"error": "lead name: letters, digits, - and _ only"}
+    execute("INSERT INTO projects(name,root,lead,created) VALUES(?,?,?,?)", (name, root, lead, time.time()))
+    code, body = agents_view.host("/agents", {"name": lead, "cwd": root, "project": name,
+                                              "color": b.get("color") or "#ff6826"}, timeout=120)
+    if code != 200:
+        execute("DELETE FROM projects WHERE name=?", (name,))
+        return code, {"error": f"lead agent {lead} not created: {body.get('error', body)}"}
+    agents_view.host(f"/agent/{lead}/send", {"text": lead_prompt(project(name))}, timeout=10)
+    log_event("Owner", "note", f"new project {name} at {root}; lead {lead}", "ok", name)
+    return 200, project(name)
+
+
+def team(b):
+    """Scoped agent management for agents (a project's lead and its workers). The caller is a hosted agent;
+    every target must be in the CALLER's project (taken from the agent host's registry, never from the
+    request). Creating, enabling and disabling agents is the lead's; any member may message a teammate.
+    A guardrail against mistakes, not a security boundary: localhost is trusted (see the module doc)."""
+    act, caller, target = b.get("action", ""), (b.get("caller") or "").strip(), (b.get("name") or "").strip()
+    code, cards = agents_view.host("/agents", timeout=10)
+    if code != 200:
+        return 503, {"error": "agent host is not running"}
+    by_name = {a["name"]: a for a in cards}
+    me = by_name.get(caller)
+    if not me:
+        return 403, {"error": f"refused: caller {caller or '(none)'} is not a hosted agent (pass --agent or set HARNESS_AGENT)"}
+    p = project(me.get("project"))
+    if not p:
+        return 403, {"error": f"refused: {caller}'s project {me.get('project')} does not exist"}
+    if act == "list":
+        return 200, [{k: a.get(k) for k in ("name", "state", "enabled", "queued", "cwd", "lastActivity")}
+                     for a in cards if a.get("project") == p["name"]]
+    if act in ("create", "enable", "disable") and caller != p["lead"]:
+        return 403, {"error": f"refused: only {p['lead']}, the lead of {p['name']}, may {act} agents"}
+    if act == "create":
+        cwd = os.path.abspath(b.get("cwd") or p["root"])
+        root = os.path.normcase(os.path.abspath(p["root"]))
+        if os.path.normcase(cwd) != root and not os.path.normcase(cwd).startswith(root + os.sep):
+            return 403, {"error": f"refused: {cwd} is outside project {p['name']} ({p['root']})"}
+        code, body = agents_view.host("/agents", {"name": target, "cwd": cwd, "project": p["name"],
+                                                  "color": b.get("color") or "#5aa2ff"}, timeout=120)
+        if code == 200:
+            log_event(caller, "note", f"created agent {target}", "ok", p["name"])
+            if (b.get("prompt") or "").strip():
+                agents_view.host(f"/agent/{target}/send", {"text": f"[From {caller}, lead of project {p['name']}, via the harness] "
+                                                                   + b["prompt"].strip()}, timeout=10)
+        return code, body
+    if act not in ("send", "enable", "disable"):
+        return 400, {"error": "action: list | create | send | enable | disable"}
+    t = by_name.get(target)
+    if not t:
+        return 404, {"error": f"no such agent {target}"}
+    if (t.get("project") or DEFAULT_PROJECT) != p["name"]:
+        return 403, {"error": f"refused: {target} belongs to project {t.get('project') or DEFAULT_PROJECT}, "
+                              f"{caller} to {p['name']}; a project's agents act only on their own project"}
+    if act == "send":
+        text = (b.get("text") or "").strip()
+        if not text:
+            return 400, {"error": "empty"}
+        return agents_view.host(f"/agent/{target}/send", {"text": f"[From {caller} via the harness] {text}"}, timeout=10)
+    code, body = agents_view.host(f"/agent/{target}/{act}", {}, timeout=120)
+    if code == 200:
+        log_event(caller, "note", f"{act}d agent {target}", "ok", p["name"])
+    return code, body
 
 
 # ---------------------------------------------------------------- HTTP
@@ -327,7 +467,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._file(p, extra)
             return self._send(404, {"error": "not found"})
         if u.path == "/api/state":
-            return self._send(200, state(), extra=extra)
+            return self._send(200, state(q.get("project", [""])[0]), extra=extra)
+        if u.path == "/api/projects":
+            return self._send(200, projects())
         if u.path == "/api/answers":
             agent = q.get("agent", [""])[0]
             items = rows("SELECT * FROM items WHERE agent=? AND status='answered' ORDER BY answered", (agent,))
@@ -354,7 +496,7 @@ class Handler(BaseHTTPRequestHandler):
                 code, body = agents_view.terminal_events(name, int(q.get("since", ["0"])[0]))
             return self._send(code, body)
         if u.path == "/api/builds":
-            return self._send(200, builds.listing(int(q.get("limit", ["40"])[0])))
+            return self._send(200, builds.listing(int(q.get("limit", ["40"])[0]), q.get("project", [""])[0] or None))
         if u.path == "/api/build":
             j = builds.get(int(q.get("id", ["0"])[0]))
             return self._send(200 if j else 404, j or {"error": "no such build"})
@@ -395,11 +537,11 @@ class Handler(BaseHTTPRequestHandler):
                                         "info": ["Seen"]}.get(kind, [])
             if not b.get("agent") or not b.get("title") or not opts:
                 return self._send(400, {"error": "agent, title and options (or a kind with defaults) required"})
-            iid = execute("INSERT INTO items(agent,kind,title,body,options,media,recommend,priority,created) "
-                          "VALUES(?,?,?,?,?,?,?,?,?)",
+            iid = execute("INSERT INTO items(agent,kind,title,body,options,media,recommend,priority,created,project) "
+                          "VALUES(?,?,?,?,?,?,?,?,?,?)",
                           (b["agent"], kind, b["title"], b.get("body", ""), json.dumps(opts),
                            json.dumps(b.get("media", [])), b.get("recommend", ""),
-                           int(b.get("priority", 1)), now))
+                           int(b.get("priority", 1)), now, b.get("project") or DEFAULT_PROJECT))
             return self._send(200, {"id": iid})
         if u.path == "/api/answer":
             r = rows("SELECT * FROM items WHERE id=?", (int(b.get("id", 0)),))
@@ -409,7 +551,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(409, {"error": "already answered"})
             execute("UPDATE items SET status='answered', answer=?, note=?, answered=?, delivered=NULL WHERE id=?",
                     (b.get("answer", ""), b.get("note", ""), now, r[0]["id"]))
-            log_event("Owner", "answer", f"{r[0]['agent']}: {r[0]['title']} -> {b.get('answer', '')}", "ok")
+            log_event("Owner", "answer", f"{r[0]['agent']}: {r[0]['title']} -> {b.get('answer', '')}", "ok", r[0]["project"])
             note = (b.get("note") or "").strip()
             code, _ = agents_view.host(f"/agent/{r[0]['agent']}/send", {"text": f"[Owner via harness inbox, item {r[0]['id']}] "
                                        f"{r[0]['title']} -> {b.get('answer', '')}" + (f". Note: {note}" if note else "")}, timeout=10)
@@ -423,21 +565,39 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 jid = builds.submit(b.get("agent", "?"), b.get("tree", ""), b.get("configs", ["Debug"]),
                                     b.get("target", ""), bool(b.get("configure")), b.get("note", ""),
-                                    b.get("buildDir", ""))
+                                    b.get("buildDir", ""), b.get("project"))
             except ValueError as e:
                 return self._send(400, {"error": str(e)})
             return self._send(200, {"id": jid})
         if u.path == "/api/run":
             try:
                 jid = builds.submit_cmd(b.get("agent", "?"), b.get("cwd", ""), b.get("cmd", ""),
-                                        bool(b.get("gpu")), b.get("note", ""))
+                                        bool(b.get("gpu")), b.get("note", ""), b.get("project"))
             except ValueError as e:
                 return self._send(400, {"error": str(e)})
             return self._send(200, {"id": jid})
         if u.path == "/api/agents":
+            p = project(b.get("project"))
+            if not p:
+                return self._send(404, {"error": f"no such project {b.get('project')}"})
+            b = dict(b, project=p["name"], cwd=b.get("cwd") or p["root"])
             code, body = agents_view.host("/agents", b, timeout=120)
             if code == 200:
-                log_event("Owner", "note", f"new agent {b.get('name')}", "ok")
+                log_event("Owner", "note", f"new agent {b.get('name')}", "ok", p["name"])
+            return self._send(code, body)
+        if u.path == "/api/projects":
+            code, body = create_project(b)
+            return self._send(code, body)
+        if u.path.startswith("/api/project/"):
+            parts = u.path.split("/")   # ["", "api", "project", name, enable|disable]
+            if len(parts) == 5 and parts[4] in ("enable", "disable") and project(parts[3]):
+                code, body = agents_view.host(f"/project/{parts[3]}/{parts[4]}", {}, timeout=600)
+                if code == 200:
+                    log_event("Owner", "note", f"{parts[4]}d every agent of {parts[3]}", "ok", parts[3])
+                return self._send(code, body)
+            return self._send(404, {"error": "no such project or action"})
+        if u.path == "/api/team":
+            code, body = team(b)
             return self._send(code, body)
         if u.path.startswith("/api/agent/"):
             parts = u.path.split("/")   # ["", "api", "agent", name, action]
@@ -454,15 +614,16 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/event":
             if not b.get("agent") or not b.get("text"):
                 return self._send(400, {"error": "agent and text required"})
-            log_event(b["agent"], b.get("kind", "note"), b["text"], b.get("status", ""))
+            log_event(b["agent"], b.get("kind", "note"), b["text"], b.get("status", ""), b.get("project"))
             return self._send(200, {"ok": True})
         if u.path == "/api/status":
             if not b.get("agent"):
                 return self._send(400, {"error": "agent required"})
-            execute("INSERT INTO agents(name,state,task,detail,updated) VALUES(?,?,?,?,?) "
+            execute("INSERT INTO agents(name,state,task,detail,updated,project) VALUES(?,?,?,?,?,?) "
                     "ON CONFLICT(name) DO UPDATE SET state=excluded.state, task=excluded.task, "
-                    "detail=excluded.detail, updated=excluded.updated",
-                    (b["agent"], b.get("state", ""), b.get("task", ""), b.get("detail", ""), now))
+                    "detail=excluded.detail, updated=excluded.updated, project=excluded.project",
+                    (b["agent"], b.get("state", ""), b.get("task", ""), b.get("detail", ""), now,
+                     b.get("project") or DEFAULT_PROJECT))
             return self._send(200, {"ok": True})
         return self._send(404, {"error": "not found"})
 

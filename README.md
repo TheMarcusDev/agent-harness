@@ -117,6 +117,22 @@ Media for `--media` must live under one of `mediaRoots`.
 - Report status with `harness.py status` when you start and finish a task.
 ```
 
+## Projects
+
+The tab bar under the status strip switches PROJECT: agents, board, inbox and job queue below it are
+that project's (machine, quota and locks stay machine-wide). The original project (`DEFAULT_PROJECT` in
+`config.py`, PXLForge) is implicit; every row without a project belongs to it. **+ New project** takes a
+name and an existing folder, stores it in the `projects` table and starts its lead agent
+(`<Name>Lead`, cwd = the folder) with a prompt naming its role and the commands below. The lead
+manages its own team with `harness.py team / team-new / team-send / team-enable / team-disable`
+(`/api/team`), which refuses any agent of another project (a guardrail: localhost is trusted).
+Other projects run plain `run` jobs only: builds and `--gpu` jobs take the default project's locks.
+The agent host gives every agent `HARNESS_PROJECT`, `HARNESS_AGENT` and `HARNESS_PORT`, so its
+`harness.py` posts land in its project. A message to a DISABLED agent is queued in `agents.json` and
+delivered when it is next started; it never starts the session. A dev copy runs beside the live one
+with `HARNESS_PORT=8775 HARNESS_AGENTHOST_PORT=8777` and no `host.py` (the job host is one per machine:
+it clears harness lock slots and orphan gpu.lock acquires at start), so a dev copy's jobs stay queued.
+
 ## Phone and remote access
 
 Requests from this PC need no token. Anything else needs the token in `harness.token` (created on
