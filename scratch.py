@@ -140,7 +140,7 @@ class Throttle:
 _REPARSE = 0x400
 
 
-def measure(path, exclude=(), throttle=None):
+def measure(path, exclude=(), throttle=None, unique=False):
     """(bytes, newest_mtime, files, dirs) under `path`, skipping normcased paths in `exclude`, reparse points
     (junctions/symlinks are never followed) and anything unreadable. Logical file sizes; hard links count per link."""
     throttle = throttle or Throttle(1)
@@ -162,6 +162,10 @@ def measure(path, exclude=(), throttle=None):
                                 continue
                             stack.append(e.path)
                         else:
+                            # (12-03) unique: a file with >1 link (cp -al copy sharing the live project's bytes) costs
+                            # nothing; DirEntry.stat leaves st_nlink 0 on Windows, so a full os.stat (scratch dirs only).
+                            if unique and os.stat(e.path, follow_symlinks=False).st_nlink > 1:
+                                continue
                             total += st.st_size
                             files += 1
                             if st.st_mtime > newest:
@@ -287,7 +291,7 @@ def scan(settings=None, db_path=None, registry=None, only_agent=None, duty=None)
             continue
         me = _norm(path)
         nested = {n for n in norms if n != me and _inside(n, me)}
-        b, newest, nf, nd = measure(path, nested, thr)
+        b, newest, nf, nd = measure(path, nested, thr, unique=(kind != "build"))
         a["bytes"] += b
         a["paths"].append({"path": path, "kind": kind, "bytes": b, "newest": newest, "files": nf, "dirs": nd})
     for a in agents.values():
@@ -311,7 +315,7 @@ def scan(settings=None, db_path=None, registry=None, only_agent=None, duty=None)
             if any(_inside(kn, n) for n in norms):
                 continue   # charged (or inside a charged path)
             nested = {n for n in norms if _inside(n, kn)}
-            b, newest, nf, nd = measure(k, nested, thr)
+            b, newest, nf, nd = measure(k, nested, thr, unique=True)
             if b >= min_b:
                 unowned.append({"path": k, "bytes": b, "newest": newest, "files": nf,
                                 "note": "charged paths inside excluded" if nested else ""})
