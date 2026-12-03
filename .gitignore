@@ -6,6 +6,9 @@ harness.db
 harness.db-*
 agents.json
 quota.json
+harness-scratch.json
+scratch-usage.json*
+scratch-rescan.json*
 *.log
 build-logs/
 uploads/

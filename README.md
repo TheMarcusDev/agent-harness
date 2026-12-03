@@ -81,6 +81,22 @@ Queue settings live in `harness.json` and are changed from the dashboard (Queue 
 `buildWorkers` (1 or 2), `minCommitGB` (a second build starts only if this much commit charge is
 free), `buildParallel` (`--parallel` passed to the build), `buildLockSlots`.
 
+### Disk scratch quota
+
+`scratch.py` (a thread in `host.py`) charges each agent for the `build*/` dirs of every linked git worktree it
+ran harness jobs from in the last 14 days (primary checkout, the Reviewer's tree and the harness excluded; a tree
+several agents used is the one with most jobs there) plus its folders in `harness-scratch.json`
+(`{agent: [paths]}`, kept by the Reviewer; created from a seed when missing). It walks them with `os.scandir`,
+duty-cycled, at most once per `scratchScanMinutes`, into `scratch-usage.json`. A HEAVY job of an agent over
+its quota is held (`scratch quota: <used> GB > <quota> GB -- clean up (harness.py scratch)`); light jobs never are,
+the Reviewer is exempt, and a held job never blocks the FIFO for others. Each over-quota episode posts one board
+event (kind blocked) and one chat message with the breakdown. Folders under `scratchRoot` nobody is charged for
+and over `scratchUnownedGB` are listed as UNOWNED. `harness.py scratch [--agent X] [--rescan]`, `GET /api/scratch`
+and the dashboard's Disk panel show it. Settings (`harness.json`, all optional): `scratchQuotaGB` (15),
+`scratchQuotaOverrides` ({agent: GB}, replaces the default map as a whole; <= 0 = unlimited), `scratchScanMinutes`
+(20), `scratchScanDuty` (0.5), `scratchOwnershipDays` (14), `scratchRoot`, `scratchUnownedGB` (1),
+`scratchExcludeTrees`, `scratchExempt`.
+
 ## Agent side: `harness.py`
 
 Agents talk to the harness through `harness.py` (prints JSON; exit 1 if the server is down):

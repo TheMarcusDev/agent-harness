@@ -33,6 +33,7 @@ import agents_view
 import config
 import builds
 import quota
+import scratch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(HERE, "harness.db")
@@ -330,7 +331,16 @@ def state(proj=None):
         "locks": cached("locks", 3, probe_locks),
         "worktrees": cached("worktrees:" + (repo or ""), 60, lambda: probe_worktrees(repo)),
         "system": cached("system", 10, probe_system),
+        # (12-03) per-agent disk scratch quota (measured by the job host); the Disk panel is the default project's
+        "scratch": _scratch_snapshot() if p.get("default") else None,
     }
+
+
+def _scratch_snapshot():
+    try:
+        return scratch.snapshot(builds.settings())
+    except Exception as e:   # never take the page down over the disk panel
+        return {"error": str(e)[:200], "agents": [], "unowned": []}
 
 
 def create_project(b):
@@ -495,6 +505,12 @@ class Handler(BaseHTTPRequestHandler):
             if code == 404 or code == 503:
                 code, body = agents_view.terminal_events(name, int(q.get("since", ["0"])[0]))
             return self._send(code, body)
+        if u.path == "/api/scratch":
+            snap = _scratch_snapshot()
+            agent = q.get("agent", [""])[0]
+            if agent:
+                snap["agents"] = [a for a in snap.get("agents", []) if a["agent"] == agent]
+            return self._send(200, snap)
         if u.path == "/api/builds":
             return self._send(200, builds.listing(int(q.get("limit", ["40"])[0]), q.get("project", [""])[0] or None))
         if u.path == "/api/build":
@@ -608,6 +624,9 @@ class Handler(BaseHTTPRequestHandler):
             s = builds.save_settings(b)
             log_event("Owner", "note", f"build workers -> {s['buildWorkers']} (2nd needs {s['minCommitGB']} GB commit free)", "ok")
             return self._send(200, s)
+        if u.path == "/api/scratch/rescan":
+            # the job host re-measures this agent's paths within ~5 s ("*" or no agent = a full pass)
+            return self._send(200, {"ok": True, "pending": scratch.request_rescan((b.get("agent") or "").strip() or "*")})
         if u.path == "/api/build/cancel":
             builds.cancel(int(b.get("id", 0)))
             return self._send(200, {"ok": True})

@@ -146,6 +146,7 @@
       <div class="lbl" id="cSub">local</div>
     </section>
     <section><h2 class="sec"><span class="ico">▣</span>Machine</h2><div id="machine"></div></section>
+    <section id="diskSec" style="display:none"><h2 class="sec"><span class="ico">⛁</span>Disk<span class="r" id="tDisk"></span></h2><div id="disk"></div></section>
     <section><h2 class="sec"><span class="ico">◔</span>Claude quota<span class="r" id="tQuota"></span></h2><div id="quota"></div></section>
     <section><h2 class="sec"><span class="ico">⛓</span>Locks</h2><div id="locks"></div></section>
     <section><h2 class="sec"><span class="ico">⑂</span>Worktrees<span class="r" id="nTrees"></span></h2><div id="trees"></div></section>
@@ -241,12 +242,31 @@ function meter(label, freeV, total, unit, lowWarn) {
   return `<div class="meter"><div class="lbl">${label} <b>${freeV}</b> / ${total} ${unit} free</div>
           <div class="bar"><i class="${cls}" style="width:${(used * 100).toFixed(0)}%"></i></div></div>`;
 }
+// (12-03) per-agent disk scratch quota (PXLForge project only): agents by usage, bar vs quota, D: free.
+function renderDisk() {
+  const d = S.scratch, sec = $("#diskSec");
+  sec.style.display = d ? "" : "none";
+  if (!d) return;
+  $("#tDisk").textContent = d.scanning ? "measuring…" : d.measuredAt ? "read " + ago(d.measuredAt) + " ago" : "not measured yet";
+  const rows = (d.agents || []).filter(a => a.usedGB >= 0.05 || a.over);
+  $("#disk").innerHTML = `<div class="lbl" style="margin:4px 0 8px">D: <b style="color:${(d.diskFreeGB ?? 99) < 10 ? "var(--bad)" : "var(--text)"}">${d.diskFreeGB ?? "?"}</b> GB free</div>`
+    + rows.map(a => {
+      const q = a.quotaGB > 0 ? a.quotaGB : 0, f = q ? Math.min(1, a.usedGB / q) : 0;
+      const cls = a.exempt ? "" : a.over ? "bad" : f >= .8 ? "warn" : "ok";
+      const tip = a.paths.map(p => `${p.GB.toFixed(1)} GB  ${p.path}`).join("\n");
+      return `<div class="meter" title="${esc(tip)}"><div class="lbl"><b style="color:${col(a.agent)}">${esc(a.agent)}</b> ${a.usedGB.toFixed(1)} / ${a.exempt ? "exempt" : q ? q + " GB" : "∞"}${a.over ? ` <span class="st blocked">held</span>` : ""}</div>
+        <div class="bar"><i class="${cls}" style="width:${(a.exempt ? 0 : f * 100).toFixed(0)}%"></i></div></div>`;
+    }).join("")
+    + ((d.unowned || []).length ? `<div class="lbl" style="margin-top:8px" title="${esc(d.unowned.map(u => u.GB.toFixed(1) + " GB  " + u.path).join("\n"))}">unowned _tmp: ${d.unowned.length} folders · ${d.unowned.reduce((t, u) => t + u.GB, 0).toFixed(0)} GB</div>` : "")
+    + (d.warning ? `<div class="lbl" style="color:var(--warn)">${esc(d.warning)}</div>` : "");
+}
 function renderLeft() {
   const s = S.system || {};
   const procs = Object.entries(s.procs || {}).map(([k, v]) => `${esc(k.replace(".exe", ""))}×${v}`).join(" · ");
   $("#machine").innerHTML = meter("Disk D:", s.diskFreeGB ?? 0, 448, "GB", 10) + meter("RAM", s.ramFreeGB ?? 0, s.ramTotalGB ?? 0, "GB", 4)
     + meter("Commit", s.commitFreeGB ?? 0, s.commitTotalGB ?? 0, "GB", 8)
     + `<div class="lbl" style="margin-top:8px">${procs || "no editor · blender · build"}</div>`;
+  renderDisk();
   const q = S.quota || {}, wins = q.windows || {}, names = { five_hour: "5-hour", seven_day: "Weekly", seven_day_opus: "Weekly Opus", seven_day_sonnet: "Weekly Sonnet" };
   const resets = t => { if (!t) return ""; const m = Math.max(0, Math.round((t - Date.now() / 1000) / 60));
     return m < 60 ? `resets in ${m} min` : m < 1440 ? `resets in ${Math.floor(m / 60)} h ${m % 60} min` : `resets ${new Date(t * 1000).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" })}`; };

@@ -28,6 +28,7 @@ DB_PATH = os.path.join(HERE, "harness.db")
 LOG_DIR = os.path.join(HERE, "build-logs")
 SETTINGS_PATH = os.path.join(HERE, "harness.json")
 import config
+import scratch   # (12-03, owner) per-agent disk scratch quota: measured by a host thread, enforced in heavy_admit
 LOCK_DIR = config.CFG["lockDir"]
 COORDINATOR = config.CFG["coordinator"]
 DEFAULTS = {"buildWorkers": 1, "minCommitGB": 12, "buildParallel": 3, "buildLockSlots": 2, "minCmdCommitGB": 8,
@@ -38,6 +39,7 @@ DEFAULTS = {"buildWorkers": 1, "minCommitGB": 12, "buildParallel": 3, "buildLock
             "overlapCpuCapPct": 45,                      # cap of the ONE CPU-heavy job allowed beside a GPU job
             "heavyMaxWaitMin": 30,                       # an EXTERNAL busy machine delays a heavy job at most this
             "heavyPattern": r"^(?![\s\S]*(?:CHAIN \(runner\)|gate-chain\.sh))[\s\S]*(?:run-checks|run_checks|cycles|blender|kimodo|bake|cmake --build|prim-guarded|primary rebuild|remotion|animatic)"}
+DEFAULTS.update(scratch.DEFAULTS)   # scratchQuotaGB, scratchQuotaOverrides, scan cadence... (see scratch.py)
 
 _lock = threading.Lock()
 _procs = {}            # job id -> Popen of the running build
@@ -209,6 +211,15 @@ def is_heavy(job):
     return bool(re.search(settings()["heavyPattern"], f"{job['note'] or ''} {job['cmd'] or ''}", re.I))
 
 
+def quota_hold(job, s=None):
+    """(12-03, owner) '' or the reason a HEAVY job of an agent over its scratch quota is held (Reviewer exempt).
+    Never raises: a broken measurement must not stop the queue."""
+    try:
+        return scratch.hold_reason(job["agent"], s or settings())
+    except Exception:
+        return ""
+
+
 def heavy_admit(job):
     """(ok, reason) for starting heavy `job` now."""
     s = settings()
@@ -217,7 +228,11 @@ def heavy_admit(job):
     free_gb = shutil.disk_usage(s.get("diskPath", "D:\\")).free / 1024 ** 3
     if free_gb < s.get("minFreeDiskGB", 10):
         return False, f"disk stop: {free_gb:.1f} GB free < {s.get('minFreeDiskGB', 10)} GB"
-    queued = [j for j in _rows("SELECT * FROM builds WHERE status='queued' ORDER BY id") if is_heavy(j)]
+    why = quota_hold(job, s)
+    if why:
+        return False, why
+    # A quota-held job never blocks the FIFO: it is not "older" than anyone while its agent is over quota.
+    queued = [j for j in _rows("SELECT * FROM builds WHERE status='queued' ORDER BY id") if is_heavy(j) and not quota_hold(j, s)]
     # (11-26) FIFO PER CLASS: a CPU-heavy job no longer waits behind a GPU job that waits for the GPU (that
     # head-of-line block made the GPU+build overlap useless). Starvation guard below: no 2nd CPU-heavy job
     # starts while a GPU job is queued, so the GPU's "max 1 CPU-heavy beside it" can always be met.
@@ -736,7 +751,14 @@ def _worker():
         try:
             s = settings()
             busy = len(_rows("SELECT id FROM builds WHERE status='running' AND kind='build'"))
-            nxt = _rows("SELECT * FROM builds WHERE status='queued' AND kind='build' ORDER BY id LIMIT 1")
+            # (12-03) the oldest build NOT held by its agent's scratch quota: a held build must not stall the others
+            nxt = []
+            for b in _rows("SELECT * FROM builds WHERE status='queued' AND kind='build' ORDER BY id"):
+                why = quota_hold(b, s)
+                if not why:
+                    nxt = [b]
+                    break
+                _hold(b["id"], why)
             # Second (or later) concurrent build only with measured headroom; the first always may start.
             cmds = len(_rows("SELECT id FROM builds WHERE status='running' AND kind='cmd' AND gpu=0"))
             free = commit_free_gb()

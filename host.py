@@ -20,6 +20,7 @@ sys.path.insert(0, HERE)
 
 import builds  # noqa: E402
 import quota   # noqa: E402
+import scratch  # noqa: E402
 
 DB_PATH = os.path.join(HERE, "harness.db")
 
@@ -40,6 +41,10 @@ def main():
     guard.listen(1)
     builds.start_host(log_event)   # migrates every table's project column first (builds.add_project_columns)
     quota.start()
+    try:   # (12-03) per-agent disk scratch quota measurement; a failure here must never stop the job host
+        scratch.start(log_event, builds.settings)
+    except Exception as e:
+        print(f"[scratch] not started: {e}", flush=True)
     log_event(builds.COORDINATOR, "note", "harness host started", "ok")
     while True:
         time.sleep(3600)

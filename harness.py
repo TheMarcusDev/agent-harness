@@ -14,6 +14,11 @@
   python harness.py build-cancel --id 7
   python harness.py run --agent Renderer --cwd C:/src/myproject --gpu --note "capture" \
          --cmd "python tests/run_captures.py" --wait   # captures/exe runs, FIFO gpu.lock
+  python harness.py scratch [--agent X] [--rescan] [--json]   # disk scratch usage vs quota, per path + unowned
+
+SCRATCH QUOTA: your worktrees' build*/ dirs (trees you ran jobs from in 14 days) and your registered scratch
+folders (harness-scratch.json, kept by the Reviewer) count against a per-agent quota. Over it, your HEAVY jobs
+are held ('scratch quota: ...'); delete what you no longer need, then `scratch --rescan --agent <you>`.
 
 Projects: ask/status/event/build/run take --project (default: env HARNESS_PROJECT, which the agent host
 sets for every hosted agent, else PXLForge). `builds` lists every project's jobs (the one-heavy-job rules
@@ -83,6 +88,27 @@ def wait_build(jid):
         time.sleep(10)
 
 
+def print_scratch(snap):
+    import time
+    fmt = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else "never"
+    print(f"measured {fmt(snap.get('measuredAt'))}" + (f" (pass {snap['durationS']} s)" if snap.get("durationS") else "")
+          + (" -- a pass is running now" if snap.get("scanning") else "") + f"   D: free {snap.get('diskFreeGB')} GB")
+    if snap.get("warning") or snap.get("error"):
+        print("WARNING:", snap.get("warning") or snap.get("error"))
+    for r in snap.get("agents", []):
+        flag = "EXEMPT" if r["exempt"] else ("OVER QUOTA: heavy jobs held" if r["over"] else "ok")
+        q = "unlimited" if r["quotaGB"] <= 0 else f"{r['quotaGB']:g} GB"
+        print(f"{r['agent']:<18} {r['usedGB']:8.1f} GB / {q:<9} {flag}")
+        for p in r["paths"]:
+            print(f"    {p['GB']:8.2f} GB  {p['path']}  [{p['kind']}{', missing' if p.get('missing') else ''}]"
+                  + (f"  newest {fmt(p['newest'])}" if p.get("newest") else ""))
+    un = snap.get("unowned") or []
+    print("UNOWNED folders under the scratch root (charged to nobody; the Reviewer registers or deletes them):" if un
+          else "no unowned scratch folders over the threshold")
+    for u in un:
+        print(f"    {u['GB']:8.2f} GB  {u['path']}  newest file {fmt(u.get('newest'))}" + (f"  ({u['note']})" if u.get("note") else ""))
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="action", required=True)
@@ -143,6 +169,10 @@ def main():
     ts.add_argument("--text", required=True)
     for act in ("team-enable", "team-disable"):
         sub.add_parser(act, parents=[me]).add_argument("--name", required=True)
+    sc = sub.add_parser("scratch")
+    sc.add_argument("--agent", default="", help="only this agent (default: everyone)")
+    sc.add_argument("--rescan", action="store_true", help="ask the job host to re-measure now (--agent: only its paths)")
+    sc.add_argument("--json", action="store_true")
     bc = sub.add_parser("build-cancel")
     bc.add_argument("--id", type=int, required=True)
     w = sub.add_parser("withdraw")
@@ -201,6 +231,17 @@ def main():
             if getattr(args, k, None):
                 body[k] = getattr(args, k)
         out = call("/api/team", body)
+    elif args.action == "scratch":
+        if args.rescan:
+            r = call("/api/scratch/rescan", {"agent": args.agent})
+            print(f"rescan requested ({', '.join(r.get('pending', []))}); the job host re-measures within seconds "
+                  f"to minutes -- run `harness.py scratch` again for the result")
+        snap = call("/api/scratch" + ("?agent=" + urllib.request.quote(args.agent) if args.agent else ""))
+        if args.json:
+            out = snap
+        else:
+            print_scratch(snap)
+            return
     elif args.action == "build-cancel":
         out = call("/api/build/cancel", {"id": args.id})
     elif args.action == "withdraw":
