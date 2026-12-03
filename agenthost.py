@@ -49,7 +49,16 @@ def save_registry(reg):
         tmp = REGISTRY + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(reg, f, indent=1)
-        os.replace(tmp, REGISTRY)
+        # A reader (e.g. tools/deny_reports_hook.py, run on every SendMessage) holding agents.json open makes
+        # os.replace fail with WinError 5 on Windows; retry briefly instead of killing the agent's stream.
+        for i in range(40):
+            try:
+                os.replace(tmp, REGISTRY)
+                break
+            except PermissionError:
+                if i == 39:
+                    raise
+                time.sleep(0.05)
 
 
 def _short(v, n=4000):
@@ -85,6 +94,7 @@ class Agent:
         self.last_activity = cfg.get("lastActivity", 0)
         self.client = None
         self.pending = {}         # perm id -> (future, info)
+        self.questions = {}       # perm id -> AskUserQuestion input (subset of pending)
         self.cond = threading.Condition()
 
     # ---- event log (read by HTTP threads, written by the loop thread)
@@ -112,7 +122,8 @@ class Agent:
                 "enabled": self.cfg.get("enabled", True), "sessionId": self.cfg.get("sessionId", ""),
                 "cwd": self.cfg.get("cwd", ""), "lastActivity": self.last_activity, "error": self.error,
                 "pendingPermissions": len(self.pending), "seq": self.seq,
-                "chrome": bool(self.cfg.get("chrome"))}
+                "chrome": bool(self.cfg.get("chrome")),
+                "model": self.cfg.get("model", ""), "effort": self.cfg.get("effort", "")}
 
     # ---- history from the session transcript
     def load_history(self, limit=400):
@@ -155,6 +166,11 @@ class Agent:
         opts = ClaudeAgentOptions(
             cwd=self.cfg.get("cwd") or None,
             resume=self.cfg.get("sessionId") or None,
+            # Per-agent model and effort from the registry ("model": "sonnet", "effort": "medium");
+            # absent = the user settings' defaults.
+            model=self.cfg.get("model") or None,
+            effort=self.cfg.get("effort") or None,
+            env=self.cfg.get("env") or {},
             setting_sources=["user", "project", "local"],
             can_use_tool=self._can_use_tool,
             # `--chrome` is how a terminal session got Claude in Chrome; per agent, from the registry.
@@ -185,6 +201,7 @@ class Agent:
             if not fut.done():
                 fut.set_result(PermissionResultDeny(message="agent stopped", interrupt=True))
         self.pending.clear()
+        self.questions.clear()
         self.state = "stopped"
         self.emit("system", text="agent stopped")
 
@@ -210,6 +227,7 @@ class Agent:
             if not fut.done():
                 fut.set_result(PermissionResultDeny(message="interrupted by the owner", interrupt=True))
         self.pending.clear()
+        self.questions.clear()
         if self.client:
             await self.client.interrupt()
             self.emit("system", text="interrupted")
@@ -217,6 +235,20 @@ class Agent:
     async def _can_use_tool(self, tool_name, tool_input, context):
         pid = f"p{int(time.time() * 1000)}"
         fut = LOOP.create_future()
+        if tool_name == "AskUserQuestion" and isinstance(tool_input, dict) and tool_input.get("questions"):
+            # A question, not a permission: the card shows the options and the choice is the tool's answer.
+            # Kept in `pending` (so the agent shows "needs you" and interrupt/stop release it) and in the event
+            # log (so a reloaded page or the phone redraws it); `questions` holds the full, untruncated input.
+            self.questions[pid] = tool_input
+            self.pending[pid] = (fut, context)
+            self.state = "permission"
+            self.emit("question", id=pid, questions=tool_input["questions"])
+            self.touch()
+            result = await fut
+            self.pending.pop(pid, None)
+            self.questions.pop(pid, None)
+            self.state = "busy"
+            return result
         info = {"id": pid, "tool": tool_name, "input": _short(tool_input, 2500),
                 "title": getattr(context, "title", None) or "", "description": getattr(context, "description", None) or "",
                 "suggestions": bool(getattr(context, "suggestions", None))}
@@ -241,6 +273,18 @@ class Agent:
             res = PermissionResultDeny(message=message or "Denied by the owner in the harness")
         LOOP.call_soon_threadsafe(lambda: fut.done() or fut.set_result(res))
         self.emit("permission_decided", id=pid, allow=allow, always=always)
+        return True
+
+    def answer(self, pid, answers):
+        """Answer a pending AskUserQuestion. `answers` = {question text: chosen label(s) joined ', ' or free text}."""
+        entry, q = self.pending.get(pid), self.questions.get(pid)
+        if not entry or q is None or not isinstance(answers, dict):
+            return False
+        fut, _ = entry
+        clean = {str(k): str(v) for k, v in answers.items()}
+        res = PermissionResultAllow(updated_input={**q, "answers": clean})
+        LOOP.call_soon_threadsafe(lambda: fut.done() or fut.set_result(res))
+        self.emit("question_decided", id=pid, answers=clean)
         return True
 
     async def _receive(self):
@@ -387,6 +431,9 @@ class Handler(BaseHTTPRequestHandler):
                 if act == "permission":
                     ok = a.decide(b.get("id"), bool(b.get("allow")), bool(b.get("always")), b.get("message", ""))
                     return self._send(200 if ok else 404, {"ok": ok})
+                if act == "answer":
+                    ok = a.answer(b.get("id"), b.get("answers"))
+                    return self._send(200 if ok else 404, {"ok": ok})
                 if act in ("enable", "disable"):
                     reg = load_registry()
                     reg.setdefault(a.name, a.cfg)["enabled"] = act == "enable"
@@ -409,6 +456,29 @@ class Handler(BaseHTTPRequestHandler):
                     save_registry(reg)
                     run(a.stop())
                     run(a.start())
+                    return self._send(200, a.info())
+                if act in ("model", "rotate"):
+                    reg = load_registry()
+                    entry = reg.setdefault(a.name, a.cfg)
+                    if act == "model":
+                        # {"model": "sonnet"|"opus"|"", "effort": "low"|"medium"|"high"|""}; restarts the session.
+                        for k in ("model", "effort"):
+                            if k in b:
+                                entry[k] = a.cfg[k] = b[k] or ""
+                    else:
+                        # A FRESH session (new id, empty context) seeded with a handoff note; the old
+                        # transcript stays on disk. This is what keeps per-turn context small.
+                        old = a.cfg.get("sessionId", "")
+                        entry["sessionId"] = a.cfg["sessionId"] = ""
+                        entry["previousSessionId"] = a.cfg["previousSessionId"] = old
+                    save_registry(reg)
+                    run(a.stop())
+                    if act == "rotate":
+                        a.events.clear()
+                        a.emit("system", text=f"— new session (rotated from {old[:8]}); handoff follows")
+                    run(a.start())
+                    if act == "rotate" and b.get("handoff"):
+                        run(a.send(b["handoff"]))
                     return self._send(200, a.info())
                 if act == "restart":
                     run(a.stop())

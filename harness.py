@@ -31,12 +31,22 @@ import urllib.request
 BASE = "http://127.0.0.1:" + __import__("os").environ.get("HARNESS_PORT", "8765")
 
 
+def _current_row(agent):
+    try:
+        for a in call("/api/state").get("agents", []):
+            if a.get("name") == agent:
+                return a
+    except Exception:
+        pass
+    return {}
+
+
 def call(path, payload=None):
     req = urllib.request.Request(BASE + path, data=None if payload is None else json.dumps(payload).encode(),
                                  headers={"Content-Type": "application/json"},
                                  method="GET" if payload is None else "POST")
     try:
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with urllib.request.urlopen(req, timeout=30) as r:
             return json.loads(r.read() or b"null")
     except urllib.error.HTTPError as e:
         print(json.dumps({"error": e.code, "body": e.read().decode(errors="replace")}))
@@ -84,8 +94,8 @@ def main():
     e = sub.add_parser("event")
     e.add_argument("--agent", required=True)
     e.add_argument("--text", required=True)
-    e.add_argument("--kind", default="note", choices=["gate", "lock", "build", "note", "loop", "answer"])
-    e.add_argument("--status", default="", choices=["", "ok", "fail", "run"])
+    e.add_argument("--kind", default="note", choices=["gate", "done", "blocked", "lock", "build", "note", "loop", "answer"])
+    e.add_argument("--status", default="", choices=["", "ok", "fail", "run", "wait"])
     bd = sub.add_parser("build")
     bd.add_argument("--agent", required=True)
     bd.add_argument("--tree", required=True, help="worktree root holding CMakeLists.txt and build/")
@@ -122,9 +132,20 @@ def main():
         out = call(f"/api/answers?agent={urllib.request.quote(args.agent)}&mark={0 if args.peek else 1}")
         out = [{k: i[k] for k in ("id", "title", "answer", "note")} for i in out]
     elif args.action == "status":
-        out = call("/api/status", {"agent": args.agent, "state": args.state, "task": args.task, "detail": args.detail})
+        cur = _current_row(args.agent)  # an omitted field keeps its value instead of being blanked
+        out = call("/api/status", {"agent": args.agent, "state": args.state or cur.get("state", ""),
+                                   "task": args.task if args.task is not None else cur.get("task", ""),
+                                   "detail": args.detail if args.detail is not None else cur.get("detail", "")})
     elif args.action == "event":
         out = call("/api/event", {"agent": args.agent, "text": args.text, "kind": args.kind, "status": args.status})
+        # Keep the board row current: agents post events far more often than they post status (2026-10-04).
+        try:
+            cur = _current_row(args.agent)
+            state = {"blocked": "blocked", "done": "idle", "gate": "waiting"}.get(args.kind) or cur.get("state") or "working"
+            call("/api/status", {"agent": args.agent, "state": state, "task": cur.get("task", ""),
+                                 "detail": f"{args.kind}: {args.text}"[:240]})
+        except Exception:
+            pass
     elif args.action == "build":
         out = call("/api/build", {"agent": args.agent, "tree": args.tree, "configs": args.config,
                                   "target": args.target, "configure": args.configure, "note": args.note,
@@ -139,11 +160,22 @@ def main():
     elif args.action == "build-status":
         out = wait_build(args.id) if args.wait else call(f"/api/build?id={args.id}")
     elif args.action == "builds":
-        out = [{k: j[k] for k in ("id", "agent", "status", "step", "position", "exit_code", "tree", "configs")}
+        # note/kind/gpu added 11-24: agents' TIMING / one-heavy-job guards read notes from here and were blind
+        out = [{k: j.get(k) for k in ("id", "agent", "status", "step", "position", "exit_code", "tree", "configs", "kind", "gpu", "note")}
                for j in call("/api/builds")]
     elif args.action == "build-cancel":
         out = call("/api/build/cancel", {"id": args.id})
     elif args.action == "withdraw":
+        # (11-26) agents used `withdraw` to cancel JOBS (3DA #13761, LD #13759): it only withdraws an inbox item,
+        # returned ok and cancelled nothing. Refuse when the id is not an inbox item but is a job.
+        import os
+        import sqlite3
+        db = sqlite3.connect(os.path.join(os.path.dirname(os.path.abspath(__file__)), "harness.db"), timeout=20)
+        is_item = db.execute("SELECT 1 FROM items WHERE id=?", (args.id,)).fetchone()
+        is_job = db.execute("SELECT 1 FROM builds WHERE id=?", (args.id,)).fetchone()
+        if not is_item and is_job:
+            print(json.dumps({"error": f"#{args.id} is a harness JOB, not an inbox item: use build-cancel --id {args.id}"}))
+            sys.exit(2)
         out = call("/api/withdraw", {"id": args.id})
     else:
         out = call(f"/api/item?id={args.id}")

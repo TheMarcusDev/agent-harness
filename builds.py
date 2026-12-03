@@ -30,7 +30,14 @@ SETTINGS_PATH = os.path.join(HERE, "harness.json")
 import config
 LOCK_DIR = config.CFG["lockDir"]
 COORDINATOR = config.CFG["coordinator"]
-DEFAULTS = {"buildWorkers": 1, "minCommitGB": 12, "buildParallel": 3, "buildLockSlots": 2}
+DEFAULTS = {"buildWorkers": 1, "minCommitGB": 12, "buildParallel": 3, "buildLockSlots": 2, "minCmdCommitGB": 8,
+            # (11-25, owner) ONE HEAVY JOB AT A TIME, quantified -- see heavy_admit().
+            "busyCpuPct": 70, "busyMemPct": 85,          # machine counts as busy at/above these (30 s CPU average)
+            "secondCpuPct": 45, "secondMemPct": 70,      # a 2nd CPU-heavy job only below these
+            "jobCpuCapPct": 80,                          # Job Object hard CPU cap per harness job (0 = off)
+            "overlapCpuCapPct": 45,                      # cap of the ONE CPU-heavy job allowed beside a GPU job
+            "heavyMaxWaitMin": 30,                       # an EXTERNAL busy machine delays a heavy job at most this
+            "heavyPattern": r"^(?![\s\S]*(?:CHAIN \(runner\)|gate-chain\.sh))[\s\S]*(?:run-checks|run_checks|cycles|blender|kimodo|bake|cmake --build|prim-guarded|primary rebuild|remotion|animatic)"}
 
 _lock = threading.Lock()
 _procs = {}            # job id -> Popen of the running build
@@ -107,6 +114,15 @@ def start_host(on_event):
     _on_event = on_event
     init_db()
     _kill_orphan_acquires()
+    # (11-26) A restart kills running builds before _release_slot runs, leaving their build.N.lock: with both
+    # slots stale nothing ever starts again (happened 00:15). Harness-owned slots are stale by definition here.
+    for n in range(1, 9):
+        path = os.path.join(LOCK_DIR, f"build.{n}.lock")
+        try:
+            if open(path, encoding="utf-8", errors="replace").read().startswith("Harness:"):
+                os.remove(path)
+        except OSError:
+            pass
     now = time.time()
     _exec("UPDATE builds SET status='queued', step='', note=note||' [requeued: host restarted]' "
           "WHERE status IN ('running','waiting') AND kind='build'")
@@ -114,8 +130,183 @@ def start_host(on_event):
           "WHERE status='waiting' AND kind='cmd'")
     _exec("UPDATE builds SET status='fail', exit_code=-2, finished=?, note=note||' [host restarted mid-run]' "
           "WHERE status='running' AND kind='cmd'", (now,))
-    for fn in (_worker, _cmd_dispatcher, _cancel_watcher):
+    for fn in (_worker, _cmd_dispatcher, _cancel_watcher, _cpu_sampler, _recap_loop):
         threading.Thread(target=fn, daemon=True).start()
+
+
+# ---- (11-25, owner) ONE HEAVY JOB AT A TIME, quantified. The 11-20 and 10-23 freezes both had an all-core
+# CPU job beside a GPU job. HEAVY = a build, any gpu job, or a cmd whose note/cmd matches heavyPattern
+# (run-checks, Cycles, Blender, Kimodo, bakes). Rules:
+#   1. Heavy jobs start oldest-first across builds and cmds (one FIFO), so neither kind starves the other.
+#   2. Never a GPU job beside a CPU-heavy job, nor a CPU-heavy job beside a running GPU job.
+#   3. A second CPU-heavy job only while the machine measures below secondCpuPct / secondMemPct.
+#   4. Nothing heavy in the harness but the machine busy (>= busyCpuPct / busyMemPct, e.g. an agent's own
+#      Blender): wait, at most heavyMaxWaitMin, then go.
+#   5. Every harness job runs under a Job Object hard CPU cap (jobCpuCapPct) so the editor/driver keep headroom.
+# Light cmds (gate runners, single-thread checks, scripts) keep the old commit-headroom rule plus busyCpuPct.
+class _FT(ctypes.Structure):
+    _fields_ = [("lo", ctypes.c_ulong), ("hi", ctypes.c_ulong)]
+
+
+_cpu_hist = []          # (time, busy %) samples ~2 s apart, last 90 s
+_heavy_wait_since = {}  # job id -> first time it was refused only because of an external busy machine
+_gpu_holding = set()    # gpu job ids holding gpu.lock while a CPU-heavy job finishes (the lock freer must not free them)
+
+
+def _ft(f):
+    return (f.hi << 32) | f.lo
+
+
+def _cpu_sampler():
+    prev = None
+    while True:
+        try:
+            i, k, u = _FT(), _FT(), _FT()
+            ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(i), ctypes.byref(k), ctypes.byref(u))
+            cur = (_ft(i), _ft(k), _ft(u))
+            if prev:
+                idle = cur[0] - prev[0]
+                total = (cur[1] - prev[1]) + (cur[2] - prev[2])   # kernel time includes idle time
+                if total > 0:
+                    with _lock:
+                        _cpu_hist.append((time.time(), 100.0 * (total - idle) / total))
+                        del _cpu_hist[:-45]
+            prev = cur
+        except Exception:
+            pass
+        time.sleep(2)
+
+
+def cpu_avg(window=30):
+    now = time.time()
+    with _lock:
+        v = [p for t, p in _cpu_hist if now - t <= window]
+    return sum(v) / len(v) if v else 0.0
+
+
+def mem_load():
+    m = _MEM()
+    m.dwLength = ctypes.sizeof(_MEM)
+    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+    return float(m.dwMemoryLoad)
+
+
+def is_heavy(job):
+    if job["kind"] == "build" or job["gpu"]:
+        return True
+    import re
+    return bool(re.search(settings()["heavyPattern"], f"{job['note'] or ''} {job['cmd'] or ''}", re.I))
+
+
+def heavy_admit(job):
+    """(ok, reason) for starting heavy `job` now."""
+    s = settings()
+    # (11-26) Disk stop line: builds and captures fill D:; hold every heavy job below minFreeDiskGB.
+    import shutil
+    free_gb = shutil.disk_usage(s.get("diskPath", "D:\\")).free / 1024 ** 3
+    if free_gb < s.get("minFreeDiskGB", 10):
+        return False, f"disk stop: {free_gb:.1f} GB free < {s.get('minFreeDiskGB', 10)} GB"
+    queued = [j for j in _rows("SELECT * FROM builds WHERE status='queued' ORDER BY id") if is_heavy(j)]
+    # (11-26) FIFO PER CLASS: a CPU-heavy job no longer waits behind a GPU job that waits for the GPU (that
+    # head-of-line block made the GPU+build overlap useless). Starvation guard below: no 2nd CPU-heavy job
+    # starts while a GPU job is queued, so the GPU's "max 1 CPU-heavy beside it" can always be met.
+    same = [j for j in queued if bool(j["gpu"]) == bool(job["gpu"])]
+    if same and same[0]["id"] != job["id"]:
+        return False, f"behind older {'GPU' if job['gpu'] else 'CPU-heavy'} job #{same[0]['id']}"
+    # (11-26) a dispatched gpu job sits in 'waiting' while it takes gpu.lock: it owns the GPU turn already.
+    claimed = [j for j in _rows("SELECT * FROM builds WHERE status='waiting' AND gpu=1 AND id<>?", (job["id"],))]
+    gpu_waiting = any(j["gpu"] for j in queued) or bool(claimed)
+    running = [j for j in _rows("SELECT * FROM builds WHERE status='running' AND id<>?", (job["id"],)) if is_heavy(j)]
+    cpu, mem = cpu_avg(), mem_load()
+    if running:
+        _heavy_wait_since.pop(job["id"], None)
+        gpu_run = [j for j in running if j["gpu"]]
+        cpu_run = [j for j in running if not j["gpu"]]
+        # (11-26, owner) ONE GPU job may overlap ONE CPU-heavy job; while they overlap the CPU job runs under the
+        # overlapCpuCapPct hard cap (_recap_loop), so the machine is never all-core busy beside the GPU.
+        if job["gpu"]:
+            if gpu_run or claimed:
+                return False, f"GPU busy (#{(gpu_run or claimed)[0]['id']})"
+            if len(cpu_run) > 1:
+                return False, f"GPU waits: {len(cpu_run)} CPU-heavy jobs running (max 1 beside the GPU)"
+            return True, f"beside CPU-heavy #{cpu_run[0]['id']} (capped {s['overlapCpuCapPct']}%)"
+        if gpu_run:
+            if cpu_run:
+                return False, f"one CPU-heavy job already runs beside GPU job #{gpu_run[0]['id']}"
+            return True, f"beside GPU job #{gpu_run[0]['id']} (capped {s['overlapCpuCapPct']}%)"
+        if gpu_waiting:
+            return False, "a GPU job is queued: no second CPU-heavy job (keeps room for the GPU)"
+        if len(running) >= 2 or cpu >= s["secondCpuPct"] or mem >= s["secondMemPct"]:
+            return False, (f"second heavy job needs cpu<{s['secondCpuPct']}% mem<{s['secondMemPct']}% "
+                           f"(cpu {cpu:.0f}%, mem {mem:.0f}%)")
+        return True, f"second heavy job (cpu {cpu:.0f}%, mem {mem:.0f}%)"
+    if job["gpu"] and claimed:
+        return False, f"GPU busy (#{claimed[0]['id']} is taking gpu.lock)"
+    if cpu >= s["busyCpuPct"] or mem >= s["busyMemPct"]:
+        first = _heavy_wait_since.setdefault(job["id"], time.time())
+        if time.time() - first < 60 * s["heavyMaxWaitMin"]:
+            return False, f"machine busy outside the harness (cpu {cpu:.0f}%, mem {mem:.0f}%)"
+    _heavy_wait_since.pop(job["id"], None)
+    return True, f"cpu {cpu:.0f}%, mem {mem:.0f}%"
+
+
+_JOBOBJECT_CPU_RATE = 15
+
+
+class _CpuRate(ctypes.Structure):
+    _fields_ = [("ControlFlags", ctypes.c_ulong), ("CpuRate", ctypes.c_ulong)]
+
+
+def _cap_pct_for(jid):
+    """80% normally; overlapCpuCapPct for a CPU-heavy job while a GPU job runs."""
+    s = settings()
+    try:
+        r = _rows("SELECT * FROM builds WHERE id=?", (jid,))
+        if r and not r[0]["gpu"] and is_heavy(r[0]) and _rows("SELECT id FROM builds WHERE status='running' AND gpu=1"):
+            return int(s["overlapCpuCapPct"])
+    except Exception:
+        pass
+    return int(s.get("jobCpuCapPct") or 0)
+
+
+def _set_cap(job_handle, pct):
+    if not job_handle:
+        return
+    if pct <= 0 or pct >= 100:
+        info = _CpuRate(0, 0)                  # cap off
+    else:
+        info = _CpuRate(0x1 | 0x4, pct * 100)  # ENABLE | HARD_CAP; rate in 1/100 % of the whole machine
+    _K32.SetInformationJobObject(ctypes.c_void_p(job_handle), _JOBOBJECT_CPU_RATE, ctypes.byref(info),
+                                 ctypes.sizeof(info))
+
+
+_caps = {}   # job id -> cap currently applied
+
+
+def _cap_job(job_handle, jid=None):
+    pct = _cap_pct_for(jid) if jid is not None else int(settings().get("jobCpuCapPct") or 0)
+    _set_cap(job_handle, pct)
+    if jid is not None:
+        _caps[jid] = pct
+
+
+def _recap_loop():
+    """(11-26) Re-applies each running job's cap when a GPU job starts/ends beside it."""
+    while True:
+        try:
+            with _lock:
+                live = dict(_jobs)
+            for jid, h in live.items():
+                pct = _cap_pct_for(jid)
+                if _caps.get(jid) != pct:
+                    _set_cap(h, pct)
+                    _caps[jid] = pct
+            for jid in list(_caps):
+                if jid not in live:
+                    _caps.pop(jid, None)
+        except Exception:
+            pass
+        time.sleep(3)
 
 
 def _kill_orphan_acquires():
@@ -187,12 +378,34 @@ def submit_cmd(agent, cwd, cmd, gpu=False, note=""):
     return jid
 
 
+def _hold(jid, why):
+    """Shows why a queued job is held in its step column (harness.py builds / the dashboard)."""
+    try:
+        _exec("UPDATE builds SET step=? WHERE id=? AND status='queued' AND step<>?", ("held: " + why[:90], jid, "held: " + why[:90]))
+    except Exception:
+        pass
+
+
 def _cmd_dispatcher():
     while True:
         try:
-            for job in _rows("SELECT id FROM builds WHERE status='queued' AND kind='cmd' ORDER BY id"):
-                _exec("UPDATE builds SET status='waiting' WHERE id=?", (job['id'],))
+            # (10-28) Light jobs start only with measured commit headroom or when nothing runs.
+            # (11-25) Heavy jobs (gpu jobs included) go through heavy_admit(): one heavy job at a time, quantified.
+            for job in _rows("SELECT * FROM builds WHERE status='queued' AND kind='cmd' ORDER BY id"):
+                if is_heavy(job):
+                    ok, why = heavy_admit(job)
+                    if not ok:
+                        _hold(job['id'], why)
+                        continue          # a held heavy job does not block light jobs behind it
+                else:
+                    busy = len(_rows("SELECT id FROM builds WHERE status='running'"))
+                    if busy and (commit_free_gb() < settings()["minCmdCommitGB"] or cpu_avg() >= settings()["busyCpuPct"]):
+                        _hold(job['id'], f"light job: waiting for headroom (cpu {cpu_avg():.0f}%, commit {commit_free_gb():.0f} GB)")
+                        break   # FIFO among light jobs
+                _exec("UPDATE builds SET status='waiting', step='' WHERE id=?", (job['id'],))
                 threading.Thread(target=_run_cmd, args=(job['id'],), daemon=True).start()
+                time.sleep(15)    # let the new job's load show up before judging the next
+                break
         except Exception:
             pass
         time.sleep(2)
@@ -210,10 +423,14 @@ def _free_dead_harness_lock():
     if not holder.startswith('H') or '-' not in holder or not holder[1:holder.index('-')].isdigit():
         return
     jid = int(holder[1:holder.index('-')])
-    r = _rows('SELECT status FROM builds WHERE id=?', (jid,))
+    r = _rows('SELECT status, started FROM builds WHERE id=?', (jid,))
     st = r[0]['status'] if r else None
+    if st == 'running' and r[0]['started'] and time.time() - r[0]['started'] < 120:
+        return   # (11-26) just flipped to running; its command process is being spawned (10:13 race freed #13711)
     with _lock:
-        alive = jid in _procs
+        alive = jid in _procs or jid in _gpu_holding
+    if st in ('running', 'waiting') and jid in _gpu_holding:
+        return   # (11-25) holding the GPU while a CPU-heavy job finishes: legitimately held
     if st == 'running' and alive:
         return   # the job is running its command and holds the lock legitimately
     if st in ('running', 'waiting') and time.time() - os.path.getmtime(path) < 30:
@@ -263,6 +480,7 @@ def _spawn(jid, args, **kw):
     p = subprocess.Popen(args, **kw)
     job = _K32.CreateJobObjectW(None, None)
     if job and _K32.AssignProcessToJobObject(job, int(p._handle)):
+        _cap_job(job, jid)   # (11-25) hard CPU cap per harness job; (11-26) overlap cap beside a GPU job
         with _lock:
             _jobs[jid] = job
     elif job:
@@ -316,12 +534,36 @@ def _run_cmd(jid):
             if job["gpu"]:
                 out.write(f"===== gpu.lock acquire as {holder}\n")
                 out.flush()
-                what = (job["note"] or job["cmd"])[:80] + f" (harness #{jid})"
-                _popen(jid, ["powershell", "-ExecutionPolicy", "Bypass", "-File", GPU_LOCK, "acquire", holder, what],
-                       stdout=out, stderr=subprocess.STDOUT)
-                acquired = True
+                # (11-29) a note starting with '-' was read as a PowerShell parameter: the acquire errored and the
+                # body ran WITHOUT the lock (MCPBuilder #14271). Never lead with '-', and never run on a failed acquire.
+                what = "job: " + (job["note"] or job["cmd"])[:80] + f" (harness #{jid})"
+                arc = _popen(jid, ["powershell", "-ExecutionPolicy", "Bypass", "-File", GPU_LOCK, "acquire", holder, what],
+                             stdout=out, stderr=subprocess.STDOUT)
                 if _status(jid) == "cancelled":
                     return
+                if arc != 0:
+                    out.write(f"===== gpu.lock acquire FAILED (exit {arc}): job body NOT run\n")
+                    out.flush()
+                    _exec("UPDATE builds SET status='fail', exit_code=97, finished=? WHERE id=?", (time.time(), jid))
+                    _event(job["agent"], f"job #{jid} fail (exit 97): gpu.lock acquire failed, body not run", "fail")
+                    return
+                acquired = True
+                # (11-25) A CPU-heavy job may have started while this one waited for the lock: never overlap.
+                t0 = time.time()
+                with _lock:
+                    _gpu_holding.add(jid)
+                while time.time() - t0 < 2700 and _status(jid) != "cancelled":
+                    cpu_heavy = [j for j in _rows("SELECT * FROM builds WHERE status='running' AND gpu=0") if is_heavy(j)]
+                    if len(cpu_heavy) <= 1:   # (11-26) one CPU-heavy job may run beside the GPU, capped
+                        break
+                    if time.time() - t0 < 3:
+                        out.write(f"===== holding the GPU until CPU-heavy job #{cpu_heavy[0]['id']} ends\n")
+                        out.flush()
+                    time.sleep(10)
+            with _lock:
+                _gpu_holding.discard(jid)
+            if _status(jid) == "cancelled":
+                return
             _exec("UPDATE builds SET status='running', started=?, step='run' WHERE id=?", (time.time(), jid))
             _event(job["agent"], f"started job #{jid}: {job['note'] or job['cmd'][:60]}", "run")
             out.write(f"===== run in {job['cwd']}: {job['cmd']}\n")
@@ -470,8 +712,17 @@ def _worker():
             busy = len(_rows("SELECT id FROM builds WHERE status='running' AND kind='build'"))
             nxt = _rows("SELECT * FROM builds WHERE status='queued' AND kind='build' ORDER BY id LIMIT 1")
             # Second (or later) concurrent build only with measured headroom; the first always may start.
-            room = busy == 0 or commit_free_gb() >= s["minCommitGB"]
+            cmds = len(_rows("SELECT id FROM builds WHERE status='running' AND kind='cmd' AND gpu=0"))
+            free = commit_free_gb()
+            # first build: free machine, or the lighter cmd headroom when checks/tests run beside it
+            room = (busy == 0 and (cmds == 0 or free >= s["minCmdCommitGB"])) or free >= s["minCommitGB"]
             if nxt and busy < s["buildWorkers"] and room:
+                ok, why = heavy_admit(nxt[0])      # (11-25) one heavy job at a time, quantified
+                if not ok:
+                    _hold(nxt[0]["id"], why)
+                    time.sleep(3)
+                    continue
+                _exec("UPDATE builds SET step='' WHERE id=?", (nxt[0]["id"],))
                 slot = _take_slot(nxt[0])
                 if slot:
                     threading.Thread(target=_run, args=(nxt[0], slot), daemon=True).start()
