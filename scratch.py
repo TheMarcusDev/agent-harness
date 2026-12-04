@@ -54,6 +54,7 @@ SEED_REGISTRY = {
 # Merged into builds.DEFAULTS: a missing harness.json key means these.
 DEFAULTS = {
     "scratchQuotaGB": 15,
+    "scratchTightenBelowGB": 20,   # (12-04) quotas halve below this much free disk
     "scratchQuotaOverrides": {"RenderPipeline": 25, "TAAExpert": 25, "GameplayBuilder": 20, "TechArtist": 30},
     "scratchScanMinutes": 20,          # at most one full pass per this
     "scratchScanDuty": 0.5,            # fraction of wall time the walker may be busy (sleeps the rest)
@@ -109,8 +110,20 @@ def exempt(agent, settings=None):
 
 
 def quota_gb(agent, settings=None):
+    """(12-04, owner) Quotas shrink with the disk: every agent's quota is HALVED while the scratch disk has less than
+    scratchTightenBelowGB free (default 20), so the harness forces clean-ups before the minFreeDiskGB stop line
+    (all agents sat under quota on 12-04 while D: fell to 8 GB)."""
     ov = _s(settings, "scratchQuotaOverrides") or {}
-    return float(ov[agent]) if agent in ov else float(_s(settings, "scratchQuotaGB"))
+    q = float(ov[agent]) if agent in ov else float(_s(settings, "scratchQuotaGB"))
+    try:
+        import shutil
+        root = _s(settings, "scratchRoot") or "D:/"
+        free_gb = shutil.disk_usage(os.path.splitdrive(os.path.abspath(root))[0] + "\\").free / GB
+        if q > 0 and free_gb < float(_s(settings, "scratchTightenBelowGB") or 20):
+            q *= 0.5
+    except Exception:
+        pass
+    return q
 
 
 # ---------------------------------------------------------------- measurement
