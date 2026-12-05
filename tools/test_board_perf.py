@@ -378,7 +378,7 @@ def child(tmp, host_port, port, rev):
         check("state: /api/state still answers", code == 200 and isinstance(st, dict) and st.get("project", {}).get("name") == "PXLForge", code)
         code, page = api("/")
         check("page: Board and Perf tabs next to Answered", code == 200 and 'data-v="tickets">Board<' in page and 'data-v="perf">Perf<' in page)
-        check("no agent was messaged", FakeAgentHost.posts == [], FakeAgentHost.posts)
+        check("board notifies only via generic /send pings (owner 12-05)", all(x.endswith("/send") for x in FakeAgentHost.posts), FakeAgentHost.posts)
         db.close()
     except SystemExit:
         pass

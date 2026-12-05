@@ -461,8 +461,37 @@ def _board_known(p):
     return names - {board.TO_ASSIGN, board.OWNER}
 
 
+def _board_notify(t, who, verb):
+    """(owner 12-05) Tell the assignee when SOMEONE ELSE gives it a ticket (create/move into its column, any section but
+    Delivered); a ticket the owner drops in To assign pings the Reviewer. Never raises: the board write already happened."""
+    try:
+        a, sec = t.get("agent"), t.get("section")
+        if not a or a == who or sec == "Delivered" or a == "Owner":
+            return
+        target = "Reviewer" if a == "ToAssign" else a
+        if target == who:
+            return
+        if a == "ToAssign":
+            text = "[Board] New ticket(s) in To assign -- check the Board and assign them."
+        else:
+            text = ("[Board] Check your column on the Board for new or changed tickets "
+                    "(`python D:/PXLForge_Harness/harness.py board list --agent <you>`). "
+                    "Order of work: your WIP first, then Backlog by priority (P1 > P2 > P3).")
+        agents_view.host(f"/agent/{target}/send", {"text": text}, timeout=10)
+    except Exception:
+        pass
+
+
 def board_write(path, b):
     who = str(b.get("by") or "").strip() or "Owner"
+    r = _board_write(path, b, who)
+    if r[0] == 200 and path in ("/api/board", "/api/board/move") and isinstance(r[1], dict):
+        if path == "/api/board" or b.get("agent") not in (None, ""):
+            _board_notify(r[1], who, "added" if path == "/api/board" else "moved")
+    return r
+
+
+def _board_write(path, b, who):
     try:
         if path == "/api/board":
             p = project(b.get("project"))
