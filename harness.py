@@ -30,6 +30,17 @@ A project's agents manage their own team (refused for any other project's agents
   python harness.py team-send --name Worker1 --text "..."
   python harness.py team-enable --name Worker1 / team-disable --name Worker1                       (lead only)
 
+BOARD (12-05): tickets per agent column (plus Owner and ToAssign), sections WIP | Backlog | Delivered.
+Delivered = landed on main (move it after the fact). Your changes are logged as you (--by, default env HARNESS_AGENT).
+  python harness.py board list [--agent X] [--section WIP]
+  python harness.py board add --title "..." [--notes "..."] [--priority P2] [--agent X|Owner|ToAssign] [--section Backlog] [--link <gate/sha/event>]
+  python harness.py board move 12 [--agent X] [--section WIP|Backlog|Delivered]
+  python harness.py board edit 12 [--title ...] [--notes ...] [--priority P1] [--link ...]
+  python harness.py board show 12                            # notes, dates, history
+PERF (12-05): DawnTown perf runs posted by the engine's F9 capture (Release only).
+  python harness.py perf list [--mode editor|pie]            # one row per zone: latest median total, cpu, gpu
+  python harness.py perf show "Saloon bar" [--mode pie]      # latest run's per-pass zones + the zone's history
+
 BUILDS RUN IN THE HARNESS, not in your shell: if your wait is killed, the build keeps going.
 Re-attach with build-status (or build ... --wait on a new submit only if it really failed).
 
@@ -109,6 +120,54 @@ def print_scratch(snap):
         print(f"    {u['GB']:8.2f} GB  {u['path']}  newest file {fmt(u.get('newest'))}" + (f"  ({u['note']})" if u.get("note") else ""))
 
 
+def _q(**kw):
+    return "?" + "&".join(f"{k}={urllib.request.quote(str(v))}" for k, v in kw.items() if v)
+
+
+def _day(t):
+    import time
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else None
+
+
+def board_cmd(args):
+    act = args.board_action
+    face = lambda t: {"id": t["id"], "title": t["title"], "priority": t["p"], "agent": t["agent"], "section": t["section"],
+                      "link": t["link"], "updated": _day(t["updated"])}
+    if act == "list":
+        b = call("/api/board" + _q(project=args.project, agent=args.agent, section=args.section))
+        return [face(t) for t in b["tickets"]]
+    if act == "show":
+        t = call(f"/api/board/ticket?id={args.id}")
+        for k in ("created", "updated", "delivered"):
+            t[k] = _day(t[k])
+        for e in t.get("events", []):
+            e["t"] = _day(e["t"])
+        return t
+    if act == "add":
+        return face(call("/api/board", {"project": args.project, "by": args.by, "title": args.title, "notes": args.notes,
+                                        "priority": args.priority, "agent": args.agent, "section": args.section,
+                                        "link": args.link}))
+    if act == "move":
+        if not args.agent and not args.section:
+            print(json.dumps({"error": "move: give --agent and/or --section"}))
+            sys.exit(2)
+        return face(call("/api/board/move", {"id": args.id, "by": args.by, "agent": args.agent, "section": args.section}))
+    body = {"id": args.id, "by": args.by}
+    body.update({k: getattr(args, k) for k in ("title", "notes", "priority", "link") if getattr(args, k) is not None})
+    return face(call("/api/board/edit", body))
+
+
+def perf_cmd(args):
+    if args.perf_action == "list":
+        s = call("/api/perf" + _q(project=args.project, mode=args.mode))
+        return {"mode": s["mode"], "targetMs": s["targetMs"], "zones": [
+            {"zone": z["zone"], "totalMs": z["latest"]["total"],
+             "fps": round(1000 / z["latest"]["total"], 1) if z["latest"]["total"] else None,
+             "cpuMs": z["latest"]["cpu"], "gpuMs": z["latest"]["gpu"], "time": z["latest"]["time"],
+             "commit": z["latest"]["commit"], "runs": z["runs"]} for z in s["zones"]]}
+    return call("/api/perf/zone" + _q(project=args.project, zone=args.zone, mode=args.mode))
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="action", required=True)
@@ -179,6 +238,33 @@ def main():
     w.add_argument("--id", type=int, required=True)
     g = sub.add_parser("get")
     g.add_argument("--id", type=int, required=True)
+    by = argparse.ArgumentParser(add_help=False)
+    by.add_argument("--by", default=os.environ.get("HARNESS_AGENT", "") or "cli", help="who (default: env HARNESS_AGENT)")
+    bo = sub.add_parser("board").add_subparsers(dest="board_action", required=True)
+    bl = bo.add_parser("list", parents=[pp])
+    bl.add_argument("--agent", default="", help="a column: an agent, Owner or ToAssign")
+    bl.add_argument("--section", default="", help="WIP | Backlog | Delivered")
+    ba = bo.add_parser("add", parents=[pp, by])
+    ba.add_argument("--title", required=True)
+    ba.add_argument("--notes", default="")
+    ba.add_argument("--priority", default="P2", help="P1 | P2 | P3")
+    ba.add_argument("--agent", default="ToAssign", help="assignee: an agent, Owner or ToAssign (default)")
+    ba.add_argument("--section", default="Backlog")
+    ba.add_argument("--link", default="", help="gate name / sha / board event id")
+    bm = bo.add_parser("move", parents=[pp, by])
+    bm.add_argument("id", type=int)
+    bm.add_argument("--agent", default="")
+    bm.add_argument("--section", default="")
+    be = bo.add_parser("edit", parents=[pp, by])
+    be.add_argument("id", type=int)
+    for k in ("--title", "--notes", "--priority", "--link"):
+        be.add_argument(k, default=None)
+    bo.add_parser("show").add_argument("id", type=int)
+    pf = sub.add_parser("perf").add_subparsers(dest="perf_action", required=True)
+    pf.add_parser("list", parents=[pp]).add_argument("--mode", default="editor", choices=["editor", "pie"])
+    ps = pf.add_parser("show", parents=[pp])
+    ps.add_argument("zone")
+    ps.add_argument("--mode", default="", choices=["", "editor", "pie"], help="default: both")
     args = ap.parse_args()
 
     if args.action == "ask":
@@ -242,6 +328,10 @@ def main():
         else:
             print_scratch(snap)
             return
+    elif args.action == "board":
+        out = board_cmd(args)
+    elif args.action == "perf":
+        out = perf_cmd(args)
     elif args.action == "build-cancel":
         out = call("/api/build/cancel", {"id": args.id})
     elif args.action == "withdraw":

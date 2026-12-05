@@ -9,6 +9,9 @@ Auth: a random token in harness.token; open http://<pc-ip>:8765/?t=<token> once 
 is kept in a cookie. Requests from this machine (127.0.0.1) need no token, so harness.py works
 without one.
 
+Board + perf (12-05): the Board tab's tickets (board.py, /api/board*) and the DawnTown perf tracker
+(perf.py, /api/perf*; the engine posts runs, or drops files that perf_import_loop picks up).
+
 Projects: every board event, inbox item, status row and job carries a `project` (default
 config.DEFAULT_PROJECT, which keeps the harness's original behaviour). Other projects live in the
 `projects` table, each with a LEAD agent the owner talks to; the lead manages its own team through
@@ -30,13 +33,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 import agents_view
+import board
 import config
 import builds
+import perf
 import quota
 import scratch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(HERE, "harness.db")
+# HARNESS_DB: run a test copy of the server against a copy of the database (the job host keeps its own path)
+DB_PATH = os.environ.get("HARNESS_DB") or os.path.join(HERE, "harness.db")
+if os.environ.get("HARNESS_DB"):
+    builds.DB_PATH = DB_PATH
 TOKEN_PATH = os.path.join(HERE, "harness.token")
 STATIC = os.path.join(HERE, "static")
 UPLOADS = os.path.join(HERE, "uploads")   # screenshots pasted into an agent chat; agents open them with Read
@@ -105,6 +113,8 @@ def init_db():
         """)
         builds.add_project_columns(c)
         c.execute("CREATE INDEX IF NOT EXISTS events_project_t ON events(project, t)")
+        board.init_db(c)    # (12-05) tickets + ticket_events
+        perf.init_db(c)     # (12-05) perf_runs
 
 
 def rows(sql, args=()):
@@ -419,6 +429,104 @@ def team(b):
     return code, body
 
 
+# ---------------------------------------------------------------- board + perf (12-05)
+
+def tx(fn):
+    """fn(conn) inside the write lock and one transaction."""
+    with _db_lock, db() as c:
+        return fn(c)
+
+
+def board_state(proj, agent=None, section=None):
+    p = project(proj)
+    if not p:
+        return 404, {"error": f"no such project {proj}"}
+    try:
+        agent = board.norm_agent(agent) if agent else None
+        section = board.norm_section(section) if section else None
+    except ValueError as e:
+        return 400, {"error": str(e)}
+    tickets = tx(lambda c: board.listing(c, p["name"], agent, section))
+    cards = agents_view.agents(p["name"])
+    return 200, {"project": p["name"], "sections": list(board.SECTIONS),
+                 "columns": board.columns(p, cards, tickets), "tickets": tickets}
+
+
+def _board_known(p):
+    """Agent names a ticket may be assigned to; empty (= any name goes) when no agent list is reachable."""
+    names = {a["name"] for a in agents_view.agents(p["name"]) if a.get("name")}
+    if names:
+        names.add(p["lead"])
+        names |= {r["assignee"] for r in rows("SELECT DISTINCT assignee FROM tickets WHERE project=?", (p["name"],))}
+    return names - {board.TO_ASSIGN, board.OWNER}
+
+
+def board_write(path, b):
+    who = str(b.get("by") or "").strip() or "Owner"
+    try:
+        if path == "/api/board":
+            p = project(b.get("project"))
+            if not p:
+                return 404, {"error": f"no such project {b.get('project')}"}
+            known = _board_known(p)
+            return 200, tx(lambda c: board.create(c, p["name"], b, who, known))
+        tid = int(b.get("id") or 0)
+        if path == "/api/board/move":
+            t = tx(lambda c: board.get(c, tid, False))
+            if not t:
+                return 404, {"error": f"no ticket #{tid}"}
+            known = _board_known(project(t["project"]) or project(DEFAULT_PROJECT))
+            return 200, tx(lambda c: board.move(c, tid, b, who, known))
+        if path == "/api/board/edit":
+            return 200, tx(lambda c: board.edit(c, tid, b, who))
+        if path == "/api/board/delete":
+            return 200, tx(lambda c: board.delete(c, tid, who))
+    except ValueError as e:
+        return 400, {"error": str(e)}
+    except LookupError as e:
+        return 404, {"error": str(e)}
+    return 404, {"error": "not found"}
+
+
+def perf_add(proj, body, source="api"):
+    p = project(proj)
+    if not p:
+        raise ValueError(f"no such project {proj}")
+    return tx(lambda c: perf.add_run(c, p["name"], body, source))
+
+
+def perf_import_loop():
+    """The engine's file fallback (the harness was down when it captured): imports pending runs every
+    perfImportSeconds (default 30) from the dirs in perfImportDirs."""
+    while True:
+        try:
+            perf.import_pending(perf_add, lambda text, status, proj: log_event("Perf", "note", text, status, proj))
+        except Exception as e:   # a bad folder must never stop the poll
+            print(f"[perf import] {e}", flush=True)
+        time.sleep(float(config.CFG.get("perfImportSeconds", 30)))
+
+
+def perf_get(path, q):
+    proj = (project(q.get("project", [""])[0]) or {}).get("name")
+    if not proj:
+        return 404, {"error": f"no such project {q.get('project', [''])[0]}"}
+    mode = q.get("mode", [""])[0].lower()
+    if mode and mode not in perf.MODES:
+        return 400, {"error": "mode: editor or pie"}
+    if path == "/api/perf/zones":
+        return 200, {"zones": tx(lambda c: perf.zones(c, proj, mode or None))}
+    if path == "/api/perf":
+        return 200, tx(lambda c: perf.summary(c, proj, mode or "editor"))
+    if path == "/api/perf/zone":
+        zone = q.get("zone", [""])[0]
+        if mode:
+            d = tx(lambda c: perf.zone_detail(c, proj, zone, mode))
+            return (200, d) if d else (404, {"error": f"no {mode} runs for zone {zone!r}"})
+        d = {m: tx(lambda c: perf.zone_detail(c, proj, zone, m)) for m in perf.MODES}
+        return (200, dict(d, zone=zone)) if any(d.values()) else (404, {"error": f"no runs for zone {zone!r}"})
+    return 404, {"error": "not found"}
+
+
 # ---------------------------------------------------------------- HTTP
 
 def _media_allowed(path):
@@ -480,6 +588,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, state(q.get("project", [""])[0]), extra=extra)
         if u.path == "/api/projects":
             return self._send(200, projects())
+        if u.path == "/api/board":
+            code, body = board_state(q.get("project", [""])[0], q.get("agent", [""])[0], q.get("section", [""])[0])
+            return self._send(code, body)
+        if u.path == "/api/board/ticket":
+            tid = q.get("id", ["0"])[0]
+            t = tx(lambda c: board.get(c, int(tid))) if tid.isdigit() else None
+            return self._send(200 if t else 404, t or {"error": "no such ticket"})
+        if u.path == "/api/perf" or u.path.startswith("/api/perf/"):
+            code, body = perf_get(u.path, q)
+            return self._send(code, body)
         if u.path == "/api/answers":
             agent = q.get("agent", [""])[0]
             items = rows("SELECT * FROM items WHERE agent=? AND status='answered' ORDER BY answered", (agent,))
@@ -615,6 +733,19 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/team":
             code, body = team(b)
             return self._send(code, body)
+        if u.path == "/api/board" or u.path.startswith("/api/board/"):
+            if not isinstance(b, dict):
+                return self._send(400, {"error": "body: a JSON object"})
+            code, body = board_write(u.path, b)
+            return self._send(code, body)
+        if u.path == "/api/perf/runs":
+            # the contract body has no project: a "project" field or ?project=, else the default project
+            proj = (b.get("project") if isinstance(b, dict) else None) or parse_qs(u.query).get("project", [""])[0]
+            try:
+                rid, dup = perf_add(proj, b)
+            except ValueError as e:
+                return self._send(400, {"error": str(e)})
+            return self._send(200, {"id": rid, "duplicate": dup})
         if u.path.startswith("/api/agent/"):
             parts = u.path.split("/")   # ["", "api", "agent", name, action]
             if len(parts) == 5:
@@ -703,6 +834,7 @@ def main():
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     threading.Thread(target=lock_watcher, daemon=True).start()
     builds.init_db(log_event)   # jobs and the quota probe run in host.py
+    threading.Thread(target=perf_import_loop, daemon=True).start()
     srv.daemon_threads = True
     print(f"Agent Harness on http://localhost:{PORT}/  (phone: http://<this-pc-ip>:{PORT}/?t={tok})")
     srv.serve_forever()

@@ -76,6 +76,8 @@ Every key is optional; defaults live in `config.py`.
 | `mediaRoots` | folders whose files may be shown in the inbox (read-only); nothing else is served |
 | `watchedProcesses` | process names shown under Machine while running (your editor, Blender...) |
 | `agentColors`, `agentShort` | colour and short label per agent (the registry colour wins) |
+| `perfImportDirs` | project roots whose `Saved/PerfCapture/pending/*.json` perf runs are imported (strings or `{"dir", "project"}`) |
+| `perfImportSeconds` | how often those folders are polled (default 30) |
 
 Queue settings live in `harness.json` and are changed from the dashboard (Queue tab):
 `buildWorkers` (1 or 2), `minCommitGB` (a second build starts only if this much commit charge is
@@ -132,6 +134,22 @@ Media for `--media` must live under one of `mediaRoots`.
 - If your wait times out, re-attach with `harness.py build-status --id N --wait`; do not resubmit.
 - Report status with `harness.py status` when you start and finish a task.
 ```
+
+## Board and Perf tabs
+
+**Board** ("trello light"): one column per agent of the project (disabled ones dimmed; a disabled agent with
+no tickets is a slim strip), plus **To assign** and **Owner**, each split into WIP / Backlog / Delivered
+(Delivered collapsed, last 10). A card shows its title and a priority dot; click it for notes, dates, link and
+history; drag it, or change Column/Section in its panel, to move it. Agents use `harness.py board list | add |
+move | edit | show`; every change lands in `ticket_events` (who, what, when). Tables `tickets` and
+`ticket_events` are created/extended at server start (`board.init_db`).
+
+**Perf**: the engine's F9 perf capture posts one run per zone to `POST /api/perf/runs` (Release only, 400
+otherwise) and reads zone names from `GET /api/perf/zones`; when the harness is down it writes the same JSON to
+`<project>/Saved/PerfCapture/pending/` and the server imports it from `perfImportDirs` (to `imported/`, or
+`rejected/` with a `.err`). The tab lists each zone's latest median frame time against 8.33 ms (120 fps) with an
+Editor | PIE toggle; click a zone for its CPU/GPU passes, context and history. `harness.py perf list | show`.
+`?view=tickets` / `?view=perf` opens a tab directly. Test: `python tools/test_board_perf.py` (`--rev main` fails).
 
 ## Projects
 
