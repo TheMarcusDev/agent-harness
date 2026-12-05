@@ -125,7 +125,9 @@
   .nbtn { background: var(--panel); border: 1px dashed var(--line2); color: var(--dim); border-radius: 6px; padding: 5px 12px;
           font: 11px var(--mono); letter-spacing: 1.5px; text-transform: uppercase; cursor: pointer; }
   .nbtn:hover { color: var(--text); border-color: var(--dim); }
-  .kb { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 10px; align-items: flex-start; scrollbar-color: var(--line2) transparent; }
+  .kb { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 10px; align-items: flex-end; scrollbar-color: var(--line2) transparent;
+        transform: rotateX(180deg); }  /* owner 12-05: horizontal scrollbar ABOVE the cards (flipped box, columns flipped back; flex-end = visual top) */
+  .kb > .kcol { transform: rotateX(180deg); }
   .kcol { flex: 0 0 214px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 8px 4px; }
   .kcol.off { opacity: .45; }
   .kcol.slim { flex-basis: 132px; padding: 8px; border-radius: 8px; }
