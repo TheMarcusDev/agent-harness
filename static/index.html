@@ -119,6 +119,73 @@
   .ptabs .sp { margin-left: auto; display: flex; gap: 6px; }
   .ptabs .sp button { text-transform: none; letter-spacing: .5px; }
   #newProject input { background: var(--bg); color: var(--text); border: 1px solid var(--line2); border-radius: 6px; padding: 8px; }
+  /* (12-05) Board + Perf tabs: faces only, detail on click */
+  .kbar { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
+  .kbar .lbl { letter-spacing: 1px; }
+  .nbtn { background: var(--panel); border: 1px dashed var(--line2); color: var(--dim); border-radius: 6px; padding: 5px 12px;
+          font: 11px var(--mono); letter-spacing: 1.5px; text-transform: uppercase; cursor: pointer; }
+  .nbtn:hover { color: var(--text); border-color: var(--dim); }
+  .kb { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 10px; align-items: flex-start; scrollbar-color: var(--line2) transparent; }
+  .kcol { flex: 0 0 214px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 8px 4px; }
+  .kcol.off { opacity: .45; }
+  .kcol.slim { flex-basis: 132px; padding: 8px; border-radius: 8px; }
+  .kcol.slim h4 { margin: 0; text-overflow: ellipsis; }
+  .kcol h4 { display: flex; align-items: center; margin: 0 0 4px; font: 600 11px var(--mono); letter-spacing: 1.5px;
+             text-transform: uppercase; white-space: nowrap; overflow: hidden; }
+  .kcol h4 .n { margin-left: auto; padding-left: 6px; color: var(--faint); font-weight: 400; letter-spacing: .5px; }
+  .ksec { border-radius: 5px; padding: 0 2px; }
+  .ksec.over { box-shadow: inset 0 0 0 1px var(--accent2); background: rgba(255,104,38,.05); }
+  .kh { display: flex; gap: 6px; font: 10px var(--mono); letter-spacing: 1.5px; text-transform: uppercase; color: var(--faint);
+        cursor: pointer; padding: 4px 0; user-select: none; }
+  .kh .c { margin-left: auto; }
+  .kh:hover { color: var(--dim); }
+  .tk { display: flex; gap: 7px; align-items: baseline; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px;
+        padding: 6px 8px; margin: 0 0 5px; font-size: 12.5px; line-height: 1.35; cursor: pointer; overflow-wrap: anywhere; }
+  .tk:hover { border-color: var(--line2); }
+  .tk.dragging { opacity: .35; }
+  .pd { display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex: none; transform: translateY(-1px); }
+  .pd.p1 { background: var(--bad); } .pd.p2 { background: var(--warn); } .pd.p3 { background: var(--faint); }
+  .kmore { display: block; margin: 0 0 4px; padding: 0; }
+  .drawer-bg { position: fixed; inset: 0; background: rgba(0,0,0,.5); z-index: 20; display: none; }
+  .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(440px, 100vw); background: var(--panel); border-left: 1px solid var(--line2);
+            z-index: 21; padding: 18px; overflow-y: auto; display: none; }
+  .drawer.on, .drawer-bg.on { display: block; }
+  .drawer .dh { display: flex; align-items: center; margin-bottom: 6px; }
+  .drawer .dh .linkbtn { margin-left: auto; padding: 0; font-size: 14px; }
+  .fld { margin: 10px 0; flex: 1; min-width: 0; }
+  .fld .lbl { display: block; margin-bottom: 4px; font-size: 10px; }
+  .fld input, .fld textarea, .fld select { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line2);
+                                           border-radius: 6px; padding: 8px; font: inherit; }
+  .fld input.ttl { font-size: 16px; font-weight: 600; }
+  .fld textarea { min-height: 140px; resize: vertical; }
+  .frow { display: flex; gap: 8px; }
+  .hist { display: grid; grid-template-columns: 84px 1fr; gap: 8px; font: 11px var(--mono); color: var(--dim); padding: 5px 0;
+          border-bottom: 1px dashed var(--line); }
+  .hist .tm { color: var(--faint); }
+  .pz { display: grid; grid-template-columns: minmax(90px, 1.3fr) minmax(110px, 2fr) 128px 132px 54px; gap: 12px; align-items: center;
+        padding: 9px 6px; border-bottom: 1px solid var(--line); cursor: pointer; font-size: 13px; }
+  .pz:hover, .pz.open { background: var(--panel); }
+  .pz .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pbar { position: relative; height: 8px; background: var(--panel2); border-radius: 4px; }
+  .pbar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; }
+  .pbar i.ok { background: var(--ok); } .pbar i.warn { background: var(--warn); } .pbar i.bad { background: var(--bad); }
+  .pbar b { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--text); opacity: .75; }
+  .pz .ms { font: 600 13px var(--mono); white-space: nowrap; } .pz .ms span { color: var(--faint); font-weight: 400; }
+  .pz .split, .pz .dt { font: 11px var(--mono); color: var(--faint); white-space: nowrap; }
+  .pz .split .hi { color: var(--dim); }
+  .pz .dt { text-align: right; }
+  .pdet { padding: 12px 6px 18px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .pzones { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; margin: 12px 0; }
+  .zr { display: grid; grid-template-columns: minmax(0, 1fr) 64px 50px; gap: 8px; align-items: center; font: 11px var(--mono); padding: 2px 0; }
+  .zr .zn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+  .zr .zv { text-align: right; }
+  .zb { height: 4px; background: var(--panel2); border-radius: 2px; } .zb i { display: block; height: 100%; border-radius: 2px; background: var(--info); }
+  .spark { width: 100%; height: 54px; display: block; margin: 6px 0 4px; }
+  @media (max-width: 700px) {
+    .pz { grid-template-columns: minmax(80px, 1fr) minmax(80px, 1.4fr) 112px; }
+    .pz .split, .pz .dt { display: none; }
+    .pzones { grid-template-columns: 1fr; }
+  }
 </style>
 </head>
 <body>
@@ -154,8 +221,9 @@
   <div class="col centre">
     <div class="title"><div class="big"><b id="cfgName">AGENT HARNESS</b> <span>Agents</span></div><div class="sub" id="cfgSub">Command Centre</div></div>
     <div class="tabs" id="tabs">
-      <button data-v="orbit" class="on">Orbit</button><button data-v="board">Board</button>
+      <button data-v="orbit" class="on">Orbit</button><button data-v="board">Status</button>
       <button data-v="builds">Queue</button><button data-v="timeline">Timeline</button><button data-v="history">Answered</button>
+      <button data-v="tickets">Board</button><button data-v="perf">Perf</button>
     </div>
     <div class="chips" id="legend"></div>
     <div id="centre"></div>
@@ -180,6 +248,8 @@
       <div id="agents"></div></section>
   </div>
 </div>
+<div class="drawer-bg" id="drawerBg"></div>
+<aside class="drawer" id="drawer"></aside>
 <script>
 "use strict";
 // Agent names, colours and labels come from the server: the agent registry plus harness.config.json.
@@ -209,6 +279,7 @@ function renderProjects() {
 function selectProject(name) {
   PROJECT = name; try { localStorage.setItem("harnessProject", name); } catch {}
   seenInbox = null; lastIds = null; focusAgent = null; lastBuildSig = ""; S = null;
+  BOARD = null; boardSig = ""; PERF = null; perfSig = ""; perfOpen = null; perfZone = null; closeDrawer();
   load(true);
 }
 
@@ -216,7 +287,7 @@ const col = n => COLOR[n] || "#8a8a93";
 // The real owner behind a lock: harness jobs hold it as "H<job>-<Agent>", harness builds as "Harness:<Agent>".
 const owner = h => String(h || "").replace(/^H\d+-/, "").replace(/^Harness:/, "");
 const MONO = getComputedStyle(document.documentElement).getPropertyValue("--mono");
-let S = null, view = "orbit", busy = false, lastIds = null, focusAgent = null, anim = 0, nodes = [];
+let S = null, view = new URLSearchParams(location.search).get("view") || "orbit", busy = false, lastIds = null, focusAgent = null, anim = 0, nodes = [];
 // The project tab: everything below the tab bar (agents, board, inbox, jobs) is that project's.
 let PROJECT = new URLSearchParams(location.search).get("project")
   || (() => { try { return localStorage.getItem("harnessProject") || ""; } catch { return ""; } })();
@@ -424,6 +495,10 @@ function renderCentre() {
       $("#buildLog").textContent = `#${j.id} ${j.status} · ${j.log}
 ` + (j.logTail || "(no log yet)");
     });
+  } else if (view === "tickets") {
+    renderBoard(); loadBoard(true);
+  } else if (view === "perf") {
+    renderPerf(); loadPerf(true);
   } else if (view === "timeline") {
     el.innerHTML = (S.events || []).slice(0, 20).map(evHtml).join("") || `<div class="empty">No events yet.</div>`;
   } else {
@@ -579,6 +654,224 @@ $("#tabs").addEventListener("click", e => {
   view = b.dataset.v; document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x === b));
   renderCentre();
 });
+// ---- (12-05) Board: tickets per column (To assign, Owner, agents) x WIP / Backlog / Delivered.
+// Faces show title + priority dot only; a click opens the drawer (edit, move, delete, history).
+let BOARD = null, boardSig = "", drag = null, showAllDelivered = new Set();
+let KC = (() => { try { return JSON.parse(localStorage.getItem("harnessBoardCollapsed") || "{}"); } catch { return {}; } })();
+const curProject = () => (S && S.project && S.project.name) || PROJECT || "";
+const post = (url, body) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+const dayTime = t => t ? new Date(t * 1000).toLocaleString(undefined, { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
+const colLabel = n => ((BOARD && BOARD.columns.find(c => c.name === n)) || { label: n }).label;
+const isCollapsed = (key, sec) => key in KC ? KC[key] : sec === "Delivered";
+async function loadBoard(force) {
+  const want = curProject();
+  try {
+    const r = await fetch("/api/board?project=" + encodeURIComponent(want));
+    if (!r.ok) return;
+    const d = await r.json(), sig = JSON.stringify(d);
+    if (view !== "tickets" || want !== curProject() || drag) return;   // never redraw under a drag
+    if (!force && sig === boardSig) return;
+    BOARD = d; boardSig = sig; renderBoard();
+  } catch {}
+}
+function renderBoard() {
+  const el = $("#centre");
+  if (!BOARD) { el.innerHTML = `<div class="empty">Loading board…</div>`; return; }
+  const by = {};
+  for (const t of BOARD.tickets) (by[t.agent + "|" + t.section] ||= []).push(t);
+  const keepScroll = (el.querySelector(".kb") || {}).scrollLeft || 0;
+  el.innerHTML = `<div class="kbar"><button class="nbtn" id="tkNew">+ New ticket</button>
+      <span class="lbl">drag a card to move it · click it for details</span></div>
+    <div class="kb">${BOARD.columns.map(c => {
+      const wip = (by[c.name + "|WIP"] || []).length, colr = c.kind === "agent" ? col(c.name) : c.kind === "owner" ? "#ffffff" : "var(--accent2)";
+      // a disabled agent with no tickets is a slim strip (still a drop target: lands in its Backlog)
+      if (!c.enabled && !BOARD.sections.some(s => (by[c.name + "|" + s] || []).length))
+        return `<div class="kcol off slim ksec" data-agent="${esc(c.name)}" data-section="Backlog" title="${esc(c.label)} · disabled · no tickets">
+          <h4><i class="dot" style="background:${colr}"></i>${esc(c.label)}</h4></div>`;
+      return `<div class="kcol ${c.enabled ? "" : "off"}" title="${c.gone ? "no longer an agent of this project" : c.enabled ? "" : "disabled"}">
+        <h4><i class="dot" style="background:${colr}"></i>${esc(c.label)}<span class="n">${wip ? wip + " wip" : ""}</span></h4>
+        ${BOARD.sections.map(s => {
+          const key = c.name + "|" + s, list = by[key] || [], closed = isCollapsed(key, s);
+          const shown = s === "Delivered" && !showAllDelivered.has(key) ? list.slice(0, 10) : list;
+          return `<div class="ksec" data-agent="${esc(c.name)}" data-section="${s}">
+            <div class="kh" data-tg="${esc(key)}">${closed ? "▸" : "▾"} ${s}<span class="c">${list.length || ""}</span></div>
+            ${closed ? "" : `<div class="kl">${shown.map(t => `<div class="tk" draggable="true" data-tk="${t.id}" title="${esc(t.p)}"><i class="pd p${t.priority}"></i><span>${esc(t.title)}</span></div>`).join("")}
+              ${shown.length < list.length ? `<button class="linkbtn kmore" data-all="${esc(key)}">show all ${list.length}</button>` : ""}</div>`}</div>`;
+        }).join("")}</div>`;
+    }).join("")}</div>`;
+  el.querySelector(".kb").scrollLeft = keepScroll;
+  $("#tkNew").onclick = () => openTicket(null);
+  el.querySelectorAll("[data-tg]").forEach(h => h.onclick = () => {
+    const key = h.dataset.tg; KC[key] = !isCollapsed(key, key.split("|").pop());
+    try { localStorage.setItem("harnessBoardCollapsed", JSON.stringify(KC)); } catch {}
+    renderBoard();
+  });
+  el.querySelectorAll("[data-all]").forEach(b => b.onclick = () => { showAllDelivered.add(b.dataset.all); renderBoard(); });
+  el.querySelectorAll(".tk").forEach(c => {
+    c.onclick = () => openTicket(+c.dataset.tk);
+    c.ondragstart = e => { drag = { id: +c.dataset.tk }; c.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", c.dataset.tk); };
+    c.ondragend = () => { c.classList.remove("dragging"); el.querySelectorAll(".ksec.over").forEach(x => x.classList.remove("over")); setTimeout(() => { drag = null; }, 0); };
+  });
+  el.querySelectorAll(".ksec").forEach(sec => {
+    sec.ondragover = e => { if (!drag) return; e.preventDefault(); e.dataTransfer.dropEffect = "move"; sec.classList.add("over"); };
+    sec.ondragleave = e => { if (!sec.contains(e.relatedTarget)) sec.classList.remove("over"); };
+    sec.ondrop = async e => {
+      e.preventDefault(); sec.classList.remove("over");
+      if (!drag) return;
+      const id = drag.id, cards = [...sec.querySelectorAll(".tk")].filter(x => +x.dataset.tk !== id);
+      let index = cards.findIndex(x => { const r = x.getBoundingClientRect(); return e.clientY < r.top + r.height / 2; });
+      if (index < 0) index = cards.length;
+      drag = null;
+      const r = await post("/api/board/move", { id, agent: sec.dataset.agent, section: sec.dataset.section, index, by: "Owner" });
+      if (!r.ok) alert("Not moved: " + await r.text());
+      loadBoard(true);
+    };
+  });
+}
+function closeDrawer() { $("#drawer").classList.remove("on"); $("#drawerBg").classList.remove("on"); $("#drawer").innerHTML = ""; }
+$("#drawerBg").onclick = closeDrawer;
+document.addEventListener("keydown", e => { if (e.key === "Escape" && $("#drawer").classList.contains("on")) closeDrawer(); });
+function histText(e) {
+  const d = e.detail || {}, at = x => `${colLabel(x.agent)} / ${x.section}`;
+  if (e.action === "create") return `created in ${at(d)} · P${d.priority}`;
+  if (e.action === "move") return `${at(d.from)} → ${at(d.to)}`;
+  if (e.action === "edit") return "edited " + Object.keys(d).map(k => k === "priority" ? `priority P${d[k][0]} → P${d[k][1]}` : k).join(", ");
+  return e.action;
+}
+async function openTicket(id) {
+  let t = null;
+  if (id) {
+    const r = await fetch("/api/board/ticket?id=" + id);
+    if (!r.ok) { alert("Ticket #" + id + " is gone."); return loadBoard(true); }
+    t = await r.json();
+  }
+  const cols = (BOARD && BOARD.columns) || [{ name: "ToAssign", label: "To assign" }, { name: "Owner", label: "Owner" }];
+  const v = t || { title: "", notes: "", priority: 2, agent: "ToAssign", section: "Backlog", link: "" };
+  const opt = (val, label, cur) => `<option value="${esc(val)}"${val == cur ? " selected" : ""}>${esc(label)}</option>`;
+  const d = $("#drawer");
+  d.innerHTML = `<div class="dh"><span class="lbl">${t ? "Ticket #" + t.id : "New ticket"}</span><button class="linkbtn" data-close title="Close (Esc)">✕</button></div>
+    <div class="fld"><input id="tkTitle" class="ttl" placeholder="Title" value="${esc(v.title)}"></div>
+    <div class="frow">
+      <div class="fld"><span class="lbl">Priority</span><select id="tkPrio">${[1, 2, 3].map(p => opt(p, "P" + p, v.priority)).join("")}</select></div>
+      <div class="fld" style="flex:1.6"><span class="lbl">Column</span><select id="tkAgent">${cols.map(c => opt(c.name, c.label, v.agent)).join("")}</select></div>
+      <div class="fld"><span class="lbl">Section</span><select id="tkSec">${((BOARD && BOARD.sections) || ["WIP", "Backlog", "Delivered"]).map(s => opt(s, s, v.section)).join("")}</select></div>
+    </div>
+    <div class="fld"><span class="lbl">Notes</span><textarea id="tkNotes" placeholder="Optional">${esc(v.notes)}</textarea></div>
+    <div class="fld"><span class="lbl">Link</span><input id="tkLink" placeholder="gate name / sha / board event id" value="${esc(v.link)}" style="font:12px var(--mono)"></div>
+    <div class="opts"><button class="yes" id="tkSave">${t ? "Save" : "Create"}</button>${t ? `<button class="no" id="tkDel">Delete</button>` : ""}</div>
+    ${t ? `<div class="lbl" style="margin-top:16px;line-height:1.9">by <b>${esc(t.created_by)}</b> · created ${dayTime(t.created)}<br>updated ${dayTime(t.updated)}${t.delivered ? `<br>delivered ${dayTime(t.delivered)}` : ""}</div>
+      <h2 class="sec" style="margin-top:18px">History</h2>
+      ${(t.events || []).slice().reverse().map(e => `<div class="hist"><span class="tm">${dayTime(e.t)}</span><span><b style="color:${col(e.who)}">${esc(e.who)}</b> ${esc(histText(e))}</span></div>`).join("")}` : ""}`;
+  d.classList.add("on"); $("#drawerBg").classList.add("on");
+  d.querySelector("[data-close]").onclick = closeDrawer;
+  if (!t) $("#tkTitle").focus();
+  $("#tkSave").onclick = async () => {
+    const f = { title: $("#tkTitle").value.trim(), notes: $("#tkNotes").value, priority: +$("#tkPrio").value, link: $("#tkLink").value.trim() };
+    const place = { agent: $("#tkAgent").value, section: $("#tkSec").value };
+    if (!f.title) { $("#tkTitle").focus(); return; }
+    const reqs = [];
+    if (!t) reqs.push(post("/api/board", { ...f, ...place, project: curProject(), by: "Owner" }));
+    else {
+      if (["title", "notes", "priority", "link"].some(k => f[k] !== t[k])) reqs.push(post("/api/board/edit", { id: t.id, ...f, by: "Owner" }));
+      if (place.agent !== t.agent || place.section !== t.section) reqs.push(post("/api/board/move", { id: t.id, ...place, by: "Owner" }));
+    }
+    for (const r of await Promise.all(reqs)) if (!r.ok) { alert("Not saved: " + await r.text()); return; }
+    closeDrawer(); loadBoard(true);
+  };
+  if (t) $("#tkDel").onclick = async () => {
+    if (!confirm(`Delete ticket #${t.id} "${t.title}"?`)) return;
+    const r = await post("/api/board/delete", { id: t.id, by: "Owner" });
+    if (!r.ok) { alert("Not deleted: " + await r.text()); return; }
+    closeDrawer(); loadBoard(true);
+  };
+}
+
+// ---- (12-05) Perf: DawnTown zones, latest run's median total frame time vs the 8.33 ms (120 fps) target.
+let PERF = null, perfSig = "", perfOpen = null, perfZone = null;
+let perfMode = (() => { try { return localStorage.getItem("harnessPerfMode") || "editor"; } catch { return "editor"; } })();
+const perfCls = (ms, P) => ms <= P.targetMs ? "ok" : ms <= P.warnMs ? "warn" : "bad";
+const fx = (v, n = 2) => v == null ? "—" : (+v).toFixed(n);
+const shortDate = t => { if (!t) return ""; const d = new Date(t * 1000);
+  return d.toDateString() === new Date().toDateString() ? d.toTimeString().slice(0, 5) : d.toLocaleDateString(undefined, { day: "2-digit", month: "short" }); };
+async function loadPerf(force) {
+  const want = curProject(), mode = perfMode;
+  try {
+    const r = await fetch(`/api/perf?project=${encodeURIComponent(want)}&mode=${mode}`);
+    if (!r.ok) return;
+    const d = await r.json(), sig = JSON.stringify(d);
+    if (view !== "perf" || want !== curProject() || mode !== perfMode) return;
+    if (!force && sig === perfSig) return;
+    PERF = d; perfSig = sig;
+    if (perfOpen && !d.zones.some(z => z.zone === perfOpen)) perfOpen = null;
+    perfZone = perfOpen ? await loadZone(perfOpen) : null;
+    renderPerf();
+  } catch {}
+}
+async function loadZone(zone) {
+  const r = await fetch(`/api/perf/zone?project=${encodeURIComponent(curProject())}&mode=${perfMode}&zone=${encodeURIComponent(zone)}`);
+  return r.ok ? r.json() : null;
+}
+function zoneBars(title, zones) {
+  const list = Object.entries(zones || {}).map(([n, s]) => [n, s]).sort((a, b) => b[1].median - a[1].median);
+  const max = Math.max(1e-6, ...list.map(x => x[1].median));
+  return `<div><div class="lbl" style="margin-bottom:6px">${title}</div>${list.map(([n, s]) => `<div class="zr" title="${esc(n)} · p10 ${fx(s.p10)} · p90 ${fx(s.p90)} ms">
+      <span class="zn">${esc(n)}</span><span class="zb"><i style="width:${(s.median / max * 100).toFixed(1)}%"></i></span><span class="zv">${fx(s.median)}</span></div>`).join("")
+    || `<div class="lbl" style="color:var(--faint)">none recorded</div>`}</div>`;
+}
+function sparkline(hist, P) {
+  const pts = hist.slice().reverse().map(h => h.total).filter(v => v != null);
+  if (pts.length < 2) return "";
+  const W = 300, H = 54, top = Math.max(P.warnMs * 1.2, ...pts) * 1.08, y = v => (H - 3 - (v / top) * (H - 6)).toFixed(1);
+  const x = i => (3 + i * (W - 6) / (pts.length - 1)).toFixed(1);
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+    <line x1="0" x2="${W}" y1="${y(P.targetMs)}" y2="${y(P.targetMs)}" stroke="#8a8a93" stroke-dasharray="3 4" stroke-width="1" vector-effect="non-scaling-stroke"/>
+    <polyline fill="none" stroke="#e9e7e4" stroke-width="1.5" vector-effect="non-scaling-stroke" points="${pts.map((v, i) => x(i) + "," + y(v)).join(" ")}"/>
+    ${pts.map((v, i) => `<circle cx="${x(i)}" cy="${y(v)}" r="2.2" style="fill:var(--${perfCls(v, P)})"/>`).join("")}</svg>`;
+}
+function perfDetailHtml(Z, P) {
+  if (!Z) return `<div class="pdet"><div class="lbl">loading…</div></div>`;
+  const L = Z.latest || {}, res = (L.resolution || []).join("×");
+  const ctx = [res, L.preset, L.giMode && "GI " + L.giMode, L.commit && String(L.commit).slice(0, 9), L.config,
+    L.frames && `${L.frames} frames${L.warmup != null ? ` (+${L.warmup} warm-up)` : ""}`, L.time].filter(Boolean).map(esc).join(" · ");
+  return `<div class="pdet"><div class="lbl" style="letter-spacing:1px">${ctx}</div>
+    ${L.scene ? `<div class="lbl" style="letter-spacing:1px;color:var(--faint);margin-top:3px">${esc(L.scene)}</div>` : ""}
+    <div class="pzones">${zoneBars("CPU · " + fx(L.cpu && L.cpu.median) + " ms", L.cpuZones)}${zoneBars("GPU · " + fx(L.gpu && L.gpu.median) + " ms", L.gpuZones)}</div>
+    <div class="lbl">History · ${Z.history.length} run${Z.history.length === 1 ? "" : "s"}</div>
+    ${sparkline(Z.history, P)}
+    <table><tr><th>Date</th><th>Total</th><th>CPU</th><th>GPU</th><th>Commit</th><th>Preset</th></tr>
+    ${Z.history.slice(0, 12).map(h => `<tr><td>${esc(h.time || dayTime(h.t))}</td><td style="color:var(--${perfCls(h.total, P)});font-weight:600">${fx(h.total)}</td>
+      <td>${fx(h.cpu)}</td><td>${fx(h.gpu)}</td><td>${esc(String(h.commit || "").slice(0, 9))}</td><td>${esc(h.preset)}</td></tr>`).join("")}</table></div>`;
+}
+function renderPerf() {
+  const el = $("#centre"), P = PERF;
+  const head = `<div class="kbar"><span class="tabs" style="margin:0">${["editor", "pie"].map(m => `<button data-pm="${m}" class="${m === perfMode ? "on" : ""}">${m === "pie" ? "PIE" : "Editor"}</button>`).join("")}</span>
+    <span class="lbl">median frame time · target <b>8.33 ms</b> (120 fps) · amber to 11.1 (90 fps)</span></div>`;
+  if (!P) { el.innerHTML = head + `<div class="empty">Loading…</div>`; }
+  else {
+    const scale = Math.max(P.warnMs * 1.5, ...P.zones.map(z => z.latest.total || 0)) * 1.05;
+    el.innerHTML = head + (P.zones.map(z => {
+      const L = z.latest, ms = L.total || 0, cls = perfCls(ms, P), bound = L.cpu != null && L.gpu != null ? (L.cpu > L.gpu ? "cpu" : "gpu") : "";
+      return `<div class="pz ${perfOpen === z.zone ? "open" : ""}" data-zone="${esc(z.zone)}">
+          <span class="nm" title="${esc(z.zone)} · ${z.runs} run${z.runs === 1 ? "" : "s"}">${esc(z.zone)}</span>
+          <span class="pbar" title="p10 ${fx(L.p10)} · p90 ${fx(L.p90)} ms"><i class="${cls}" style="width:${(Math.min(1, ms / scale) * 100).toFixed(1)}%"></i><b style="left:${(P.targetMs / scale * 100).toFixed(1)}%"></b></span>
+          <span class="ms">${fx(ms)} ms <span>${ms ? Math.round(1000 / ms) : "—"} fps</span></span>
+          <span class="split"><span class="${bound === "cpu" ? "hi" : ""}">CPU ${fx(L.cpu, 1)}</span> · <span class="${bound === "gpu" ? "hi" : ""}">GPU ${fx(L.gpu, 1)}</span></span>
+          <span class="dt" title="${esc(L.time || "")}">${shortDate(L.t)}</span></div>${perfOpen === z.zone ? perfDetailHtml(perfZone, P) : ""}`;
+    }).join("") || `<div class="empty">No ${perfMode === "pie" ? "PIE" : "editor"} runs yet · F9 in a Release editor captures the zone you stand in.</div>`);
+  }
+  el.querySelectorAll("[data-pm]").forEach(b => b.onclick = () => {
+    perfMode = b.dataset.pm; try { localStorage.setItem("harnessPerfMode", perfMode); } catch {}
+    PERF = null; perfSig = ""; perfOpen = null; perfZone = null; renderPerf(); loadPerf(true);
+  });
+  el.querySelectorAll(".pz").forEach(row => row.onclick = async () => {
+    const zone = row.dataset.zone;
+    if (perfOpen === zone) { perfOpen = null; perfZone = null; return renderPerf(); }
+    perfOpen = zone; perfZone = null; renderPerf();
+    const Z = await loadZone(zone);
+    if (perfOpen === zone) { perfZone = Z; renderPerf(); }
+  });
+}
+
 let lastSync = 0, lastBuildSig = "";
 async function load(force) {
   try {
@@ -594,7 +887,9 @@ async function load(force) {
     if (view === "builds") {
       const sig = (S.builds || []).map(j => j.id + j.status + j.step).join() + (S.buildSettings || {}).buildWorkers;
       if (sig !== lastBuildSig) { lastBuildSig = sig; renderCentre(); }
-    } else if (first || view !== "orbit") renderCentre(); else renderAgentCard();
+    } else if (view === "tickets") loadBoard();
+    else if (view === "perf") loadPerf();
+    else if (first || view !== "orbit") renderCentre(); else renderAgentCard();
   } catch { $("#dHarness").className = "dot bad"; }
 }
 setInterval(() => { $("#tSync").textContent = lastSync ? "sync · " + Math.round((Date.now() - lastSync) / 1000) + "s" : "sync —"; }, 1000);
@@ -624,6 +919,9 @@ $("#npCreate").onclick = async () => {
     selectProject(p.name); openAgent(p.lead);
   } finally { $("#npCreate").disabled = false; }
 };
+// ?view=tickets|perf|... opens that tab (a link straight to the Board or Perf)
+if (!document.querySelector(`#tabs button[data-v="${view}"]`)) view = "orbit";
+document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x.dataset.v === view));
 load(); setInterval(load, 5000);
 let rz = 0; window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (view === "orbit") renderCentre(); }, 150); });
 </script>
