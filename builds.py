@@ -220,9 +220,57 @@ def quota_hold(job, s=None):
         return ""
 
 
+def exclusive_hold(job, s=None):
+    """(12-05, owner) Exclusive perf window: harness.json "exclusive": {"agent": A, "since": t0, "until": t1}.
+    While open, ONLY a --gpu job of agent A whose note contains PERF-EXCLUSIVE may start, and only once nothing else
+    runs (gate runners excepted: they only wait). The queue takes gpu.lock for it like any gpu job (no lock taken
+    inside a script). The window closes itself when that job finishes or at `until`. '' = not held."""
+    s = s or settings()
+    ex = s.get("exclusive") or {}
+    if not ex.get("agent"):
+        return ""
+    now = time.time()
+    done = _rows("SELECT id FROM builds WHERE agent=? AND gpu=1 AND note LIKE '%PERF-EXCLUSIVE%' AND created>=? "
+                 "AND status IN ('ok','fail','cancelled')", (ex["agent"], ex.get("since", 0)))
+    if done or now > ex.get("until", now + 1):
+        _close_exclusive("job #%d finished" % done[0]["id"] if done else "timeout")
+        return ""
+    if "CHAIN (runner)" in (job["note"] or ""):
+        return ""
+    mine = job["agent"] == ex["agent"] and job["gpu"] and "PERF-EXCLUSIVE" in (job["note"] or "")
+    if not mine:
+        return f"exclusive perf window for {ex['agent']}"
+    others = [j for j in _rows("SELECT * FROM builds WHERE status IN ('running','waiting') AND id<>?", (job["id"],))
+              if "CHAIN (runner)" not in (j["note"] or "")]
+    if others:
+        return f"exclusive: waiting for {len(others)} running job(s) to finish (#{others[0]['id']})"
+    return ""
+
+
+def _close_exclusive(why):
+    try:
+        with open(SETTINGS_PATH, encoding="utf-8") as f:
+            d = json.load(f)
+        ex = d.pop("exclusive", None)
+        if not ex:
+            return
+        with open(SETTINGS_PATH + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=2)
+        os.replace(SETTINGS_PATH + ".tmp", SETTINGS_PATH)
+        if _on_event:
+            _on_event("Harness", "note", f"PERF-EXCLUSIVE window for {ex.get('agent')} closed ({why}); queue open", "")
+    except Exception:
+        pass
+
+
 def heavy_admit(job):
     """(ok, reason) for starting heavy `job` now."""
     s = settings()
+    why = exclusive_hold(job, s)
+    if why:
+        return False, why
+    if (s.get("exclusive") or {}).get("agent") and "PERF-EXCLUSIVE" in (job["note"] or ""):
+        return True, "exclusive perf window"
     # (11-26) Disk stop line: builds and captures fill D:; hold every heavy job below minFreeDiskGB.
     import shutil
     free_gb = shutil.disk_usage(s.get("diskPath", "D:\\")).free / 1024 ** 3
@@ -430,6 +478,10 @@ def _cmd_dispatcher():
             # (10-28) Light jobs start only with measured commit headroom or when nothing runs.
             # (11-25) Heavy jobs (gpu jobs included) go through heavy_admit(): one heavy job at a time, quantified.
             for job in _rows("SELECT * FROM builds WHERE status='queued' AND kind='cmd' ORDER BY id"):
+                exw = exclusive_hold(job)
+                if exw:
+                    _hold(job['id'], exw)
+                    continue
                 if is_heavy(job):
                     ok, why = heavy_admit(job)
                     if not ok:
