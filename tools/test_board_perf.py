@@ -303,12 +303,39 @@ def child(tmp, host_port, port, rev):
         rows = [(x["zone"], x["latest"]["total"], x["runs"]) for x in s.get("zones", [])] if code == 200 else []
         check("perf: summary = latest run per zone, worst first, PIE runs excluded",
               rows == [("Main street", 10.2, 1), ("Saloon bar", 8.1, 2)] and s.get("targetMs") == 8.33, (code, rows))
+        pts = {x["zone"]: x.get("points") for x in s.get("zones", [])} if code == 200 else {}
+        sal = pts.get("Saloon bar") or []
+        check("perf: summary points = every run [t, total] oldest first (progression graph)",
+              [p[1] for p in sal] == [12.8, 8.1] and all(len(p) == 2 and p[0] for p in sal) and sal[0][0] <= sal[1][0]
+              and [p[1] for p in pts.get("Main street") or []] == [10.2], pts)
         code, d = api("/api/perf/zone?project=PXLForge&mode=editor&zone=Saloon%20bar")
         check("perf: zone detail = latest run's zone maps + history newest first",
               code == 200 and d["latest"]["commit"] == "aaaa111" and set(d["latest"]["gpuZones"]) == {"Scene", "DDGI"}
               and [h["total"] for h in d["history"]] == [8.1, 12.8], (code, d if code != 200 else d["history"]))
         check("perf: GET mode=game -> 400, unknown zone -> 404",
               (api("/api/perf?project=PXLForge&mode=game")[0], api("/api/perf/zone?project=PXLForge&mode=pie&zone=nope")[0]) == (400, 404))
+
+        # ------------------------------------------------ perf progression graph: the page's session grouping (node)
+        page = open(os.path.join(tmp, "static", "index.html"), encoding="utf-8").read()
+        a, b = page.find("// <perfSessions>"), page.find("// </perfSessions>")
+        node = shutil.which("node")
+        if a < 0 or b < 0:
+            check("perf graph: index.html defines perfSessions", False)
+        elif not node:
+            print("SKIP  perf graph: session grouping (no node on PATH)", flush=True)
+        else:
+            h = 3600
+            zones = [{"zone": "A", "points": [[0, 10.0], [600, 9.0], [5 * h, 8.0]]},           # A twice in session 1: last counts
+                     {"zone": "B", "points": [[300, 14.0], [5 * h + 60, 12.0], [7 * h + 61, 11.0]]},
+                     {"zone": "C", "points": [[900, 20.0], [5 * h + 120, None]]}]              # a null total is skipped
+            js = page[a:b] + f"\nprocess.stdout.write(JSON.stringify(perfSessions({json.dumps(zones)})));"
+            r = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30)
+            try:
+                got = [(s["t0"], s["runs"], s["zones"], s["median"], s["worst"], s["worstZone"]) for s in json.loads(r.stdout)]
+            except (ValueError, KeyError, TypeError):
+                got = r.stdout + r.stderr
+            check("perf graph: runs < 2 h apart are one session (zone's last run, median + worst across zones)",
+                  got == [(0, 4, 3, 14.0, 20.0, "C"), (5 * h, 2, 2, 10.0, 12.0, "B"), (7 * h + 61, 1, 1, 11.0, 11.0, "B")], got)
 
         # ------------------------------------------------ perf file fallback
         pend = os.path.join(tmp, "DawnProject", "Saved", "PerfCapture", "pending")

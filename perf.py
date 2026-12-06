@@ -160,13 +160,16 @@ def _summary_row(r):
 
 
 def summary(c, project, mode):
-    """One row per zone: its latest run (median total, cpu, gpu) and the number of runs; worst first."""
+    """One row per zone: its latest run (median total, cpu, gpu) and the number of runs; worst first. `points` is
+    every run's [t, total median] oldest first: the Perf tab's progression graph groups them into sessions (only the
+    total is used; cpuZones 'scope: ' entries nest and are never summed)."""
     out = []
     for z in zones(c, project, mode):
         rs = c.execute("SELECT * FROM perf_runs WHERE project=? AND mode=? AND zone=? ORDER BY t DESC, id DESC",
                        (project, mode, z)).fetchall()
         out.append({"zone": z, "runs": len(rs), "latest": _summary_row(rs[0]),
-                    "trend": [r["total_median"] for r in reversed(rs[:20])]})
+                    "trend": [r["total_median"] for r in reversed(rs[:20])],
+                    "points": [[r["t"], r["total_median"]] for r in reversed(rs)]})
     out.sort(key=lambda z: -(z["latest"]["total"] or 0))
     return {"project": project, "mode": mode, "targetMs": TARGET_MS, "warnMs": WARN_MS, "zones": out}
 
