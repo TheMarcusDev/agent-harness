@@ -834,6 +834,13 @@ async function loadZone(zone) {
   const r = await fetch(`/api/perf/zone?project=${encodeURIComponent(curProject())}&mode=${perfMode}&zone=${encodeURIComponent(zone)}`);
   return r.ok ? r.json() : null;
 }
+// (12-06) F9 PIE runs file perf::Scope counters as "scope: <name>": they NEST (Loop.record holds the rest), so they are
+// listed apart from the flat CPU zones, collapsed, and never summed.
+function splitScope(z) {
+  const flat = {}, sc = {};
+  for (const [n, v] of Object.entries(z || {})) { if (n.startsWith("scope: ")) sc[n.slice(7)] = v; else flat[n] = v; }
+  return [flat, sc];
+}
 function zoneBars(title, zones) {
   const list = Object.entries(zones || {}).map(([n, s]) => [n, s]).sort((a, b) => b[1].median - a[1].median);
   const max = Math.max(1e-6, ...list.map(x => x[1].median));
@@ -858,7 +865,7 @@ function perfDetailHtml(Z, P) {
     L.frames && `${L.frames} frames${L.warmup != null ? ` (+${L.warmup} warm-up)` : ""}`, L.time].filter(Boolean).map(esc).join(" · ");
   return `<div class="pdet"><div class="lbl" style="letter-spacing:1px">${ctx}</div>
     ${L.scene ? `<div class="lbl" style="letter-spacing:1px;color:var(--faint);margin-top:3px">${esc(L.scene)}</div>` : ""}
-    <div class="pzones">${zoneBars("CPU · " + fx(L.cpu && L.cpu.median) + " ms", L.cpuZones)}${zoneBars("GPU · " + fx(L.gpu && L.gpu.median) + " ms", L.gpuZones)}</div>
+    <div class="pzones">${zoneBars("CPU · " + fx(L.cpu && L.cpu.median) + " ms", splitScope(L.cpuZones)[0])}${zoneBars("GPU · " + fx(L.gpu && L.gpu.median) + " ms", L.gpuZones)}</div>${Object.keys(splitScope(L.cpuZones)[1]).length ? `<details style="margin-top:8px"><summary class="lbl" style="cursor:pointer">CPU detail zones (nested, not additive)</summary>${zoneBars("", splitScope(L.cpuZones)[1])}</details>` : ""}
     <div class="lbl">History · ${Z.history.length} run${Z.history.length === 1 ? "" : "s"}</div>
     ${sparkline(Z.history, P)}
     <table><tr><th>Date</th><th>Total</th><th>CPU</th><th>GPU</th><th>Commit</th><th>Preset</th></tr>
