@@ -865,6 +865,7 @@ function perfDetailHtml(Z, P) {
     L.frames && `${L.frames} frames${L.warmup != null ? ` (+${L.warmup} warm-up)` : ""}`, L.time].filter(Boolean).map(esc).join(" · ");
   return `<div class="pdet"><div class="lbl" style="letter-spacing:1px">${ctx}</div>
     ${L.scene ? `<div class="lbl" style="letter-spacing:1px;color:var(--faint);margin-top:3px">${esc(L.scene)}</div>` : ""}
+    ${L.view && L.view.position ? `<div class="lbl" style="letter-spacing:1px;color:var(--faint);margin-top:3px">view ${esc(L.view.position.map(v => (+v).toFixed(2)).join(", "))} · yaw ${fx(L.view.yaw)} · pitch ${fx(L.view.pitch)} · fov ${fx(L.view.fov)}${L.view.pawn ? " · pawn " + esc(L.view.pawn.map(v => (+v).toFixed(2)).join(", ")) : ""}</div>` : ""}
     <div class="pzones">${zoneBars("CPU · " + fx(L.cpu && L.cpu.median) + " ms", splitScope(L.cpuZones)[0])}${zoneBars("GPU · " + fx(L.gpu && L.gpu.median) + " ms", L.gpuZones)}</div>${Object.keys(splitScope(L.cpuZones)[1]).length ? `<details style="margin-top:8px"><summary class="lbl" style="cursor:pointer">CPU detail zones (nested, not additive)</summary>${zoneBars("", splitScope(L.cpuZones)[1])}</details>` : ""}
     <div class="lbl">History · ${Z.history.length} run${Z.history.length === 1 ? "" : "s"}</div>
     ${sparkline(Z.history, P)}
