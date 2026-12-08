@@ -7,11 +7,10 @@ import json
 import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-# Every row, job and agent without a project belongs to this one (the harness's original project).
-DEFAULT_PROJECT = "PXLForge"
 _LOCALAPPDATA = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
 
 DEFAULTS = {
+    "defaultProject": "Default",             # project every row/job/agent without one belongs to (env HARNESS_DEFAULT_PROJECT)
     "projectName": "Agent Harness",          # big title on the dashboard
     "subtitle": "Command Centre",            # line under it
     "ownerName": "you",                      # "Needs <ownerName>" inbox heading
@@ -44,6 +43,8 @@ def _load():
 
 
 CFG = _load()
+# Every row, job and agent without a project belongs to this one (the harness's original project).
+DEFAULT_PROJECT = os.environ.get("HARNESS_DEFAULT_PROJECT") or CFG["defaultProject"]
 
 
 def public():

@@ -138,7 +138,7 @@ def child(tmp, host_port, port, rev):
             except ValueError:
                 return e.code, raw.decode(errors="replace")
 
-    env = dict(os.environ, HARNESS_PORT=str(port), HARNESS_PROJECT="PXLForge", HARNESS_AGENT="Builder",
+    env = dict(os.environ, HARNESS_PORT=str(port), HARNESS_PROJECT="PXLForge", HARNESS_DEFAULT_PROJECT="PXLForge", HARNESS_AGENT="Builder",
                PATH=os.path.dirname(sys.executable) + os.pathsep + os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32"))
     env.pop("HARNESS_DB", None)
 

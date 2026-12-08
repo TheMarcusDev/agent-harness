@@ -63,6 +63,7 @@ Every key is optional; defaults live in `config.py`.
 
 | Key | Meaning |
 | --- | --- |
+| `defaultProject` | name of the implicit original project: every row, job and agent without a project belongs to it (default `Default`; env `HARNESS_DEFAULT_PROJECT` overrides). Set it ONCE before first start: it is stamped into the database |
 | `projectName`, `subtitle` | dashboard title |
 | `ownerName` | the inbox heading, "Needs <ownerName>" |
 | `coordinator` | the agent drawn at the centre of the orbit (a lead/reviewer agent) |
@@ -83,21 +84,32 @@ Queue settings live in `harness.json` and are changed from the dashboard (Queue 
 `buildWorkers` (1 or 2), `minCommitGB` (a second build starts only if this much commit charge is
 free), `buildParallel` (`--parallel` passed to the build), `buildLockSlots`.
 
+Also in `harness.json` (defaults in `builds.py` `DEFAULTS`, edit by hand while `host.py` runs; it re-reads the file):
+- **One heavy job at a time**: a job whose note/command matches `heavyPattern` (a regex) is HEAVY and waits for a
+  quiet machine (`busyCpuPct`, `busyMemPct`, at most `heavyMaxWaitMin` for load the harness did not start);
+  `jobCpuCapPct` caps each job's CPU with a Job Object. The default pattern names the original project's tools
+  (run-checks, blender, bake, cmake --build...): rewrite it for yours.
+- `minFreeDiskGB` (10): below this much free disk every heavy job is held.
+- `exclusive` `{"agent", "since", "until"}` (epoch seconds): an exclusive window for clean timing runs. Only
+  that agent's `--gpu` job with `PERF-EXCLUSIVE` in its note starts, and only once nothing else runs; every
+  other start is held. The window closes itself when that job finishes or at `until`.
+
 ### Disk scratch quota
 
 `scratch.py` (a thread in `host.py`) charges each agent for the `build*/` dirs of every linked git worktree it
 ran harness jobs from in the last 14 days (primary checkout, the Reviewer's tree and the harness excluded; a tree
 several agents used is the one with most jobs there) plus its folders in `harness-scratch.json`
-(`{agent: [paths]}`, kept by the Reviewer; created from a seed when missing). It walks them with `os.scandir`,
+(`{agent: [paths]}`, kept by the Reviewer; created empty when missing). It walks them with `os.scandir`,
 duty-cycled, at most once per `scratchScanMinutes`, into `scratch-usage.json`. A HEAVY job of an agent over
 its quota is held (`scratch quota: <used> GB > <quota> GB -- clean up (harness.py scratch)`); light jobs never are,
 the Reviewer is exempt, and a held job never blocks the FIFO for others. Each over-quota episode posts one board
 event (kind blocked) and one chat message with the breakdown. Folders under `scratchRoot` nobody is charged for
 and over `scratchUnownedGB` are listed as UNOWNED. `harness.py scratch [--agent X] [--rescan]`, `GET /api/scratch`
 and the dashboard's Disk panel show it. Settings (`harness.json`, all optional): `scratchQuotaGB` (15),
-`scratchQuotaOverrides` ({agent: GB}, replaces the default map as a whole; <= 0 = unlimited), `scratchScanMinutes`
-(20), `scratchScanDuty` (0.5), `scratchOwnershipDays` (14), `scratchRoot`, `scratchUnownedGB` (1),
-`scratchExcludeTrees`, `scratchExempt`.
+`scratchQuotaOverrides` ({agent: GB}; <= 0 = unlimited), `scratchScanMinutes`
+(20), `scratchScanDuty` (0.5), `scratchOwnershipDays` (14), `scratchRoot` (a shared temp folder, `""` = none),
+`scratchUnownedGB` (1), `scratchExcludeTrees` (worktrees nobody is charged for: your primary checkout and the
+reviewer's tree), `scratchExempt` (`["Reviewer"]`).
 
 ## Agent side: `harness.py`
 
@@ -154,8 +166,8 @@ Editor | PIE toggle; click a zone for its CPU/GPU passes, context and history. `
 ## Projects
 
 The tab bar under the status strip switches PROJECT: agents, board, inbox and job queue below it are
-that project's (machine, quota and locks stay machine-wide). The original project (`DEFAULT_PROJECT` in
-`config.py`, PXLForge) is implicit; every row without a project belongs to it. **+ New project** takes a
+that project's (machine, quota and locks stay machine-wide). The original project (`defaultProject` in
+`harness.config.json`) is implicit; every row without a project belongs to it. **+ New project** takes a
 name and an existing folder, stores it in the `projects` table and starts its lead agent
 (`<Name>Lead`, cwd = the folder) with a prompt naming its role and the commands below. The lead
 manages its own team with `harness.py team / team-new / team-send / team-enable / team-disable`
@@ -209,15 +221,32 @@ and ask the user only where marked:
 3. **Adapt the queue to the project's build.** `builds.py` assumes CMake (`cmake -S . -B <dir>`,
    `cmake --build <dir> --config <cfg>`). For another build system, change the `steps` list in
    `builds.py`'s `_run_build`, or have agents use `harness.py run` with the build command instead.
-4. **Start it** with `start-harness.cmd` and confirm `http://localhost:8765/api/state` answers.
-5. **Create the agents** the user wants (dashboard **+ add agent**, or
+4. **Tune `harness.json`** (it appears after the first start; see Configuration): `heavyPattern` for the
+   project's heavy tools, `scratchRoot` / `scratchExcludeTrees` if you use the disk quota. Machine-specific
+   extra background processes go in `start-harness.local.cmd` (gitignored; `start-harness.cmd` calls it).
+5. **Start it** with `start-harness.cmd` and confirm `http://localhost:8765/api/state` answers.
+6. **Create the agents** the user wants (dashboard **+ add agent**, or
    `POST /api/agents {"name", "color", "cwd"}`), one per role. Never more than the user asks for.
-6. **Add the CLAUDE.md rules** above to the project, adjusting paths.
-7. **Remote access** only if the user asks: Tailscale as described, never a public tunnel, and
+7. **Add the CLAUDE.md rules** above to the project, adjusting paths.
+8. **Remote access** only if the user asks: Tailscale as described, never a public tunnel, and
    never print or commit `harness.token`.
-8. Restart rules: `server.py` any time; `host.py` only with no job running; `agenthost.py` only
+9. Restart rules: `server.py` any time; `host.py` only with no job running; `agenthost.py` only
    with every agent idle (it hosts them, including possibly yourself; restart it from a harness job
    such as `harness.py run`, never from a hosted agent's own shell).
+
+## What is specific to the original project
+
+This harness grew inside one game-engine project (PXLForge). What still assumes it, for whoever adapts it:
+
+- **Perf tab**: imports the JSON that PXLForge's in-engine F9 capture writes (zone, `editor`/`pie` mode, median
+  frame time against 8.33 ms, CPU/GPU zones; the contract is the docstring at the top of `perf.py`). Another
+  project needs its own capture writing that shape, or can ignore the tab.
+- **Builds** assume CMake with Debug/Release configs (`builds.py` `_run_build`), and `--gpu` jobs plus build
+  slots belong to the default project only.
+- **Gate workflow not included**: the original Reviewer's scripts (gate chains, golden checks, push guards,
+  watchers) live in a gitignored `reviewer/` folder because they are full of that project's paths. The harness
+  only provides the queue, locks, board and events they use.
+- Comments carry dates and "owner" notes from that project's history: they explain why a rule exists.
 
 ## License
 

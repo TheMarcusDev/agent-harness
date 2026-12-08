@@ -159,7 +159,7 @@ def lead_prompt(p):
 (your working directory). If it has a CLAUDE.md, read it first and follow it.
 
 Your role: the owner ({config.CFG['ownerName']}) talks to you in this chat. You plan the work, create and coordinate the \
-worker agents of this project, and report progress -- as the Reviewer coordinates PXLForge. You have no authority over any \
+worker agents of this project, and report progress -- as the {config.CFG['coordinator']} coordinates {DEFAULT_PROJECT}. You have no authority over any \
 other project's agents: the harness refuses cross-project actions.
 
 Harness CLI: python "{h}/harness.py" <command>. Your environment names your project and you (HARNESS_PROJECT={p['name']}, \
@@ -173,7 +173,7 @@ HARNESS_AGENT={p['lead']}), so everything you post is scoped to {p['name']}.
     harness.py team-enable --name <Name> / harness.py team-disable --name <Name>   (a disabled agent's messages wait for enable)
   Workers get the same environment; tell each one that you are its lead and that it reports to you with team-send.
 - Long commands that must survive your shell: harness.py run --agent {p['lead']} --cwd <dir> --cmd "..." [--wait]. Plain \
-command jobs only: cmake builds, --gpu jobs, gpu.lock and build-lock belong to PXLForge and are refused for this project.
+command jobs only: cmake builds, --gpu jobs, gpu.lock and build-lock belong to {DEFAULT_PROJECT} and are refused for this project.
 The machine is shared with other projects' agents: keep heavy jobs few and short.
 
 Reply in one line that you are online, then wait for the owner's first instructions."""
@@ -475,7 +475,7 @@ def _board_notify(t, who, verb):
             text = "[Board] New ticket(s) in To assign -- check the Board and assign them."
         else:
             text = ("[Board] Check your column on the Board for new or changed tickets "
-                    "(`python D:/PXLForge_Harness/harness.py board list --agent <you>`). "
+                    f"(`python {HERE.replace(chr(92), '/')}/harness.py board list --agent <you>`). "
                     "Order of work: your WIP first, then Backlog by priority (P1 > P2 > P3).")
         agents_view.host(f"/agent/{target}/send", {"text": text}, timeout=10)
     except Exception:

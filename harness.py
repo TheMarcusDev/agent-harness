@@ -56,7 +56,10 @@ import urllib.error
 import urllib.request
 
 BASE = "http://127.0.0.1:" + os.environ.get("HARNESS_PORT", "8765")
-PROJECT = os.environ.get("HARNESS_PROJECT") or "PXLForge"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import config  # noqa: E402
+
+PROJECT = os.environ.get("HARNESS_PROJECT") or config.DEFAULT_PROJECT
 
 
 def _current_row(agent, project=PROJECT):
@@ -172,7 +175,7 @@ def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="action", required=True)
     pp = argparse.ArgumentParser(add_help=False)
-    pp.add_argument("--project", default=PROJECT, help="default: env HARNESS_PROJECT, else PXLForge")
+    pp.add_argument("--project", default=PROJECT, help="default: env HARNESS_PROJECT, else the config defaultProject")
     me = argparse.ArgumentParser(add_help=False)
     me.add_argument("--agent", default=os.environ.get("HARNESS_AGENT", ""), help="you (default: env HARNESS_AGENT)")
     a = sub.add_parser("ask", parents=[pp])

@@ -7,7 +7,7 @@ What an agent is charged for:
     checkout, the Reviewer's gate tree, the harness and `scratchExcludeTrees` are nobody's.
   * REGISTERED SCRATCH FOLDERS: harness-scratch.json {agent: [paths]}, maintained by the Reviewer.
   Every byte is counted once: a path nested inside another charged path is measured only as itself.
-Folders directly under `scratchRoot` (D:/PXLForge_Art/_tmp) that nobody is charged for and that hold more
+Folders directly under `scratchRoot` that nobody is charged for and that hold more
 than `scratchUnownedGB` are listed as UNOWNED (with their newest file time), never charged to anyone.
 
 Measurement: one background thread in the job host walks the paths with os.scandir (on Windows the directory
@@ -38,30 +38,19 @@ CACHE_PATH = os.path.join(HERE, "scratch-usage.json")
 RESCAN_PATH = os.path.join(HERE, "scratch-rescan.json")
 GB = 1024 ** 3
 
-SEED_REGISTRY = {
-    "TAAExpert": ["D:/PXLForge_Art/_tmp/taa_review"],
-    "RenderPipeline": ["D:/PXLForge_Art/_tmp/g1", "D:/PXLForge_Art/Handoff", "D:/PXLForge_Art/_tmp/gibis"],
-    "GameplayBuilder": ["D:/PXLForge_Art/_tmp/bsB"],
-    "TechArtist": ["D:/PXLForge_Art/_tmp/aoab"],
-    # 12-03 Reviewer: owners of the big folders the first real scan found unowned.
-    "EnvironmentArtist": ["D:/PXLForge_Art/_tmp/ea_copy", "D:/PXLForge_Art/_tmp/ea_outdoor", "D:/PXLForge_Art/_tmp/ea_shadow"],
-    "LevelDesigner": ["D:/PXLForge_Art/_tmp/ld_s486"],
-    "NetCoder": ["D:/PXLForge_Art/_tmp/nc_pacing"],
-    "3DArtist": ["D:/PXLForge_Art/_tmp/piano_cap"],
-    "EditorFeatures": ["D:/PXLForge_Art/_tmp/noue", "D:/PXLForge_Art/_tmp/sweep"],
-}
+SEED_REGISTRY = {}   # harness-scratch.json is created empty; the coordinator registers folders by hand
 
 # Merged into builds.DEFAULTS: a missing harness.json key means these.
 DEFAULTS = {
     "scratchQuotaGB": 15,
     "scratchTightenBelowGB": 20,   # (12-04) quotas halve below this much free disk
-    "scratchQuotaOverrides": {"RenderPipeline": 25, "TAAExpert": 25, "GameplayBuilder": 20, "TechArtist": 30},
+    "scratchQuotaOverrides": {},       # agent -> GB (harness.json)
     "scratchScanMinutes": 20,          # at most one full pass per this
     "scratchScanDuty": 0.5,            # fraction of wall time the walker may be busy (sleeps the rest)
     "scratchOwnershipDays": 14,
-    "scratchRoot": "D:/PXLForge_Art/_tmp",
+    "scratchRoot": "",                 # shared temp folder whose unowned subfolders are listed ("" = none)
     "scratchUnownedGB": 1,
-    "scratchExcludeTrees": ["D:/PXLForge_Engine", "D:/pxlforge-review", "D:/PXLForge_Harness"],
+    "scratchExcludeTrees": [],         # worktrees nobody is charged for (primary checkout, gate tree)
     "scratchExempt": ["Reviewer"],
 }
 
@@ -117,7 +106,7 @@ def quota_gb(agent, settings=None):
     q = float(ov[agent]) if agent in ov else float(_s(settings, "scratchQuotaGB"))
     try:
         import shutil
-        root = _s(settings, "scratchRoot") or "D:/"
+        root = _s(settings, "scratchRoot") or config.CFG["disk"]
         free_gb = shutil.disk_usage(os.path.splitdrive(os.path.abspath(root))[0] + "\\").free / GB
         if q > 0 and free_gb < float(_s(settings, "scratchTightenBelowGB") or 20):
             q *= 0.5
@@ -401,7 +390,7 @@ def snapshot(settings=None, cache=None):
                                 "newest": p.get("newest", 0), "missing": p.get("missing", False)} for p in a.get("paths", [])]})
     rows.sort(key=lambda r: -r["usedGB"])
     try:
-        free = shutil.disk_usage((settings or {}).get("diskPath", "D:\\")).free / GB
+        free = shutil.disk_usage((settings or {}).get("diskPath", config.CFG["disk"])).free / GB
     except OSError:
         free = None
     return {"measuredAt": c.get("measuredAt"), "durationS": c.get("durationS"), "warning": c.get("warning", ""),

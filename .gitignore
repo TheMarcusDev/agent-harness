@@ -18,3 +18,6 @@ __pycache__/
 reviewer/
 *.bak*
 static/index.v1.html
+start-harness.local.cmd
+*_ISSUES.md
+UE_TAA_COMPARISON.md

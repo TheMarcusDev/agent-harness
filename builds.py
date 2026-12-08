@@ -273,7 +273,7 @@ def heavy_admit(job):
         return True, "exclusive perf window"
     # (11-26) Disk stop line: builds and captures fill D:; hold every heavy job below minFreeDiskGB.
     import shutil
-    free_gb = shutil.disk_usage(s.get("diskPath", "D:\\")).free / 1024 ** 3
+    free_gb = shutil.disk_usage(s.get("diskPath", config.CFG["disk"])).free / 1024 ** 3
     if free_gb < s.get("minFreeDiskGB", 10):
         return False, f"disk stop: {free_gb:.1f} GB free < {s.get('minFreeDiskGB', 10)} GB"
     why = quota_hold(job, s)
