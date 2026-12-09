@@ -228,6 +228,10 @@ def exclusive_hold(job, s=None):
     s = s or settings()
     ex = s.get("exclusive") or {}
     if not ex.get("agent"):
+        # (12-09) a PERF-EXCLUSIVE job never starts without its window: twice that night one started on a free GPU with
+        # CPU-heavy jobs beside it and measured noise. The Reviewer opens the window (harness.json "exclusive").
+        if job["gpu"] and "PERF-EXCLUSIVE" in (job["note"] or ""):
+            return "PERF-EXCLUSIVE: waiting for the Reviewer to open its exclusive window"
         return ""
     now = time.time()
     done = _rows("SELECT id FROM builds WHERE agent=? AND gpu=1 AND note LIKE '%PERF-EXCLUSIVE%' AND COALESCE(finished, created)>=? "
