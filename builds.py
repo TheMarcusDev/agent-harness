@@ -230,7 +230,7 @@ def exclusive_hold(job, s=None):
     if not ex.get("agent"):
         return ""
     now = time.time()
-    done = _rows("SELECT id FROM builds WHERE agent=? AND gpu=1 AND note LIKE '%PERF-EXCLUSIVE%' AND created>=? "
+    done = _rows("SELECT id FROM builds WHERE agent=? AND gpu=1 AND note LIKE '%PERF-EXCLUSIVE%' AND COALESCE(finished, created)>=? "
                  "AND status IN ('ok','fail','cancelled')", (ex["agent"], ex.get("since", 0)))
     if done or now > ex.get("until", now + 1):
         _close_exclusive("job #%d finished" % done[0]["id"] if done else "timeout")
