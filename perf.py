@@ -126,6 +126,10 @@ def add_run(c, project, body, source="api"):
     """Returns (id, duplicate). Raises ValueError for a run the contract refuses."""
     run = validate(body)
     run.pop("project", None)
+    # (12-09) a run that names its own source (EF's --perf-batch: "batch" / RP's "nightly") keeps it; the transport
+    # ("api", "file:<name>") is only the fallback
+    if isinstance(run.get("source"), str) and run["source"].strip():
+        source = run["source"].strip()[:40]
     digest = hashlib.sha1(json.dumps([project, run], sort_keys=True).encode()).hexdigest()
     dup = c.execute("SELECT id FROM perf_runs WHERE digest=?", (digest,)).fetchone()
     if dup:
