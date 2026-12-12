@@ -285,6 +285,10 @@ def heavy_admit(job):
         return False, why
     # A quota-held job never blocks the FIFO: it is not "older" than anyone while its agent is over quota.
     queued = [j for j in _rows("SELECT * FROM builds WHERE status='queued' ORDER BY id") if is_heavy(j) and not quota_hold(j, s)]
+    # (12-12) Nor does a PERF-EXCLUSIVE job still waiting for its window: it would hold every later GPU job hostage
+    # while its agent's own build runs (TA 17133 blocked NC/EF GPU jobs for an hour).
+    if not (s.get("exclusive") or {}).get("agent"):
+        queued = [j for j in queued if not (j["gpu"] and "PERF-EXCLUSIVE" in (j["note"] or "")) or j["id"] == job["id"]]
     # (11-26) FIFO PER CLASS: a CPU-heavy job no longer waits behind a GPU job that waits for the GPU (that
     # head-of-line block made the GPU+build overlap useless). Starvation guard below: no 2nd CPU-heavy job
     # starts while a GPU job is queued, so the GPU's "max 1 CPU-heavy beside it" can always be met.
