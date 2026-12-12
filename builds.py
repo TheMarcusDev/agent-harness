@@ -284,7 +284,10 @@ def heavy_admit(job):
     if why:
         return False, why
     # A quota-held job never blocks the FIFO: it is not "older" than anyone while its agent is over quota.
-    queued = [j for j in _rows("SELECT * FROM builds WHERE status='queued' ORDER BY id") if is_heavy(j) and not quota_hold(j, s)]
+    # (12-12) Gate steps first: the Reviewer's gate jobs (note 'gate ...') jump the FIFO of their class, so a landing
+    # batch is not held an hour behind agents' validation/timing runs.
+    queued = [j for j in _rows("SELECT * FROM builds WHERE status='queued' "
+                               "ORDER BY (agent='Reviewer' AND note LIKE 'gate %') DESC, id") if is_heavy(j) and not quota_hold(j, s)]
     # (12-12) Nor does a PERF-EXCLUSIVE job still waiting for its window: it would hold every later GPU job hostage
     # while its agent's own build runs (TA 17133 blocked NC/EF GPU jobs for an hour).
     if not (s.get("exclusive") or {}).get("agent"):
